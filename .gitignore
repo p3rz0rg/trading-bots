@@ -1,5 +1,11 @@
 .env
 *.log
+*.out
 trade_journal.csv
+etf_state.json
+etf_state.json.tmp
 venv/
 __pycache__/
+node_modules/
+etf_alpaca_state.json
+etf_alpaca_state.json.tmp

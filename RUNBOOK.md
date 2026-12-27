@@ -2,44 +2,53 @@
 
 Short operating guide. Full setup instructions are in README.md.
 
+Using the Alpaca version (outside the EU)? Everything below applies, with `etf_bot_alpaca.py` in place of `etf_bot.py` and no IB Gateway step.
+
 ## What's automatic
-Once a bot is running: fetching prices, checking signals, entries, +1% take profits, -0.5% stops, cooldowns, the 10% position cap, the -2% daily circuit breaker, and the trade journal. With systemd (Linux) or launchd (Mac), it also restarts after crashes and reboots.
+Once a bot is running: fetching prices, checking signals, entries, take profits, stops, cooldowns, the 10% position cap, the 2-entries-a-day limit, the -2% daily circuit breaker, and the trade journal. With systemd (Linux) or launchd (Mac), the bots also restart after crashes and reboots, and the ETF bot reconnects after IB Gateway restarts.
+
+The ETF bot's take profits and stops are held at Interactive Brokers, so they work even when the bot is off. The crypto bot's exits only happen while it's running.
 
 ## What's manual
-First-time setup, starting the bots, restarting after code or `.env` changes, the weekly journal review, and the decision to go live. The scanner never trades on its own.
+First-time setup, logging into IB Gateway when IBKR asks, starting the bots, restarting after code or `.env` changes, the weekly journal review, and the decision to go live. The scanner never trades on its own.
 
 ## Starting a session
+1. Start **IB Gateway** and log in (paper login while testing). Skip this if you only run the crypto bot.
+2. In a terminal:
 ```bash
 cd ~/trading-bots
 source venv/bin/activate
 python3 test_bots.py
 ```
-Tests must end with `Ran 38 tests ... OK`. Then start each bot in its own terminal:
+Tests must end with `Ran 81 tests ... OK`. Then start each bot in its own terminal:
 ```bash
 python3 crypto_bot.py
 ```
 ```bash
 python3 etf_bot.py
 ```
-Check that the first log lines say `PAPER MODE` unless you've deliberately gone live.
+Check that the first log lines say `PAPER` unless you've deliberately gone live, and that the ETF bot says `Connected to IBKR account DU…` (DU = paper).
 
 ## Daily (2 minutes)
+- Is IB Gateway still logged in? If IBKR logged it out, log in again; the ETF bot reconnects on its own.
 - Linux: `sudo systemctl status cryptobot etfbot`
 - Mac: `launchctl list | grep bot`
-- Check the latest log lines for errors: `tail -n 30 crypto_bot.log`
+- Check the latest log lines for errors: `tail -n 30 crypto_bot.log` and `tail -n 30 etf_bot.log`
 
 ## Weekly (15 minutes)
-Open `trade_journal.csv`. Compare the win rate, and the number of stops versus take profits, with the backtest. If reality differs a lot, pause and investigate. Don't change settings while a bot is running.
+Open `trade_journal.csv`. Compare the win rate, and the number of stops versus take profits, with the break-even rates in the README ("What fees do to the 1% target"). If reality differs a lot, pause and investigate. Don't change settings while a bot is running.
 
 ## Emergency
 - Stop a bot: Ctrl+C, or `sudo systemctl stop cryptobot` (Linux), or `launchctl unload ~/Library/LaunchAgents/com.cryptobot.plist` (Mac).
-- Close all ETF positions: `python3 etf_bot.py --kill`
+- ETF bot: `python3 etf_bot.py --kill` cancels the bot's orders at IBKR and sells the bot's positions at market. ETFs you hold yourself are not touched.
+- Stopping the ETF bot does **not** cancel its take profits and stops at IBKR. To remove them, use `--kill`, or cancel them in IB Gateway, TWS or the IBKR app.
 - Crypto in live mode: `python3 crypto_bot.py --kill` cancels open orders. Then check your balances on Kraken and sell manually if needed.
 
 ## Going live (only after 90 days of paper trading)
-1. Create live keys. Alpaca live keys start with `AK`; for Kraken, see "Getting your API keys" in the README.
-2. Put them in `.env` and set `PAPER=false`.
+`PAPER` switches both bots. To take only one bot live, leave `PAPER=true` and set `ETF_PAPER=false` or `CRYPTO_PAPER=false` instead.
+1. **ETF bot:** log into IB Gateway with your **live** username, and set `IB_PORT=4001` and `ETF_PAPER=false` in `.env`.
+2. **Crypto bot:** add your Kraken keys (see the README) and set `CRYPTO_PAPER=false`.
 3. Start with a small amount.
-4. Restart the bots and confirm the log says `LIVE MODE`.
+4. Restart the bots and confirm the logs say `LIVE`, and the ETF bot shows your live account number (starting with `U`).
 
 Golden rule: if you don't understand why the bot did something, stop it first and investigate second.

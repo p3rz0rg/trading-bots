@@ -13,7 +13,7 @@ const RULES = [
   { icon: "⏳", title: "No Overtrading", desc: "Max 2 trades/day globally, 24h cooldown per pair, 2-day per ETF." },
   { icon: "🚨", title: "-2% Circuit Breaker", desc: "Daily loss hits -2% → bot halts new entries until tomorrow." },
   { icon: "💯", title: "5/5 Signals Only", desc: "Crypto entries require ALL five conditions. A 4/5 is not a trade." },
-  { icon: "💧", title: "Liquidity Filter", desc: "Min $5M daily volume + max 0.2% spread. Thin markets never qualify." },
+  { icon: "💧", title: "Liquidity Filter", desc: "Min 5M daily volume (in EUR) + max 0.2% spread. Thin markets never qualify." },
 ];
 
 // ============================================================
@@ -59,41 +59,41 @@ const ETF_MO = [
 // LIVE STATE (illustrative — wire to your bot's journal/logs)
 // ============================================================
 const OPEN_POSITIONS = [
-  { pair:"XXBTZUSD", label:"BTC/USD", entry:118420.00, current:119210.35, qty:0.0084, slot:1 },
-  { pair:"XETHZUSD", label:"ETH/USD", entry:4212.50,   current:4231.10,   qty:0.2374, slot:2 },
+  { pair:"XXBTZEUR", label:"BTC/EUR", entry:118420.00, current:119210.35, qty:0.0084, slot:1 },
+  { pair:"XETHZEUR", label:"ETH/EUR", entry:4212.50,   current:4231.10,   qty:0.2374, slot:2 },
 ];
 const SCANNER_RESULTS = [
-  { pair:"BTC/USD",  score:5, ready:true,  vol:"$2.4B", spread:"0.01%", note:"IN POSITION" },
-  { pair:"ETH/USD",  score:5, ready:true,  vol:"$1.1B", spread:"0.01%", note:"IN POSITION" },
-  { pair:"SOL/USD",  score:4, ready:false, vol:"$310M", spread:"0.03%", note:"volume 1.3× (needs 1.5×)" },
-  { pair:"XRP/USD",  score:4, ready:false, vol:"$180M", spread:"0.04%", note:"RSI 67 (needs <65)" },
-  { pair:"ADA/USD",  score:3, ready:false, vol:"$62M",  spread:"0.06%", note:"MACD below signal" },
-  { pair:"LINK/USD", score:3, ready:false, vol:"$48M",  spread:"0.07%", note:"below BB middle" },
-  { pair:"DOGE/USD", score:2, ready:false, vol:"$95M",  spread:"0.05%", note:"trend broken" },
+  { pair:"BTC/EUR",  score:5, ready:true,  vol:"€2.4B", spread:"0.01%", note:"IN POSITION" },
+  { pair:"ETH/EUR",  score:5, ready:true,  vol:"€1.1B", spread:"0.01%", note:"IN POSITION" },
+  { pair:"SOL/EUR",  score:4, ready:false, vol:"€310M", spread:"0.03%", note:"volume 1.3× (needs 1.5×)" },
+  { pair:"XRP/EUR",  score:4, ready:false, vol:"€180M", spread:"0.04%", note:"RSI 67 (needs <65)" },
+  { pair:"ADA/EUR",  score:3, ready:false, vol:"€62M",  spread:"0.06%", note:"MACD below signal" },
+  { pair:"LINK/EUR", score:3, ready:false, vol:"€48M",  spread:"0.07%", note:"below BB middle" },
+  { pair:"DOGE/EUR", score:2, ready:false, vol:"€95M",  spread:"0.05%", note:"trend broken" },
 ];
 const CRYPTO_TRADES = [
-  { date:"Jul 11", pair:"BTC/USD",  side:"BUY",  pct:"open",   result:"OPEN", reason:"Scanner 5/5 · slot 1/3" },
-  { date:"Jul 11", pair:"ETH/USD",  side:"BUY",  pct:"open",   result:"OPEN", reason:"Scanner 5/5 · slot 2/3" },
-  { date:"Jul 09", pair:"SOL/USD",  side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1%" },
-  { date:"Jul 08", pair:"BTC/USD",  side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1%" },
-  { date:"Jul 06", pair:"XRP/USD",  side:"SELL", pct:"-0.50%", result:"LOSS", reason:"SL -0.5%" },
-  { date:"Jul 04", pair:"ETH/USD",  side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1%" },
-  { date:"Jul 02", pair:"BTC/USD",  side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1%" },
+  { date:"Jul 11", pair:"BTC/EUR",  side:"BUY",  pct:"open",   result:"OPEN", reason:"Scanner 5/5 · slot 1/3" },
+  { date:"Jul 11", pair:"ETH/EUR",  side:"BUY",  pct:"open",   result:"OPEN", reason:"Scanner 5/5 · slot 2/3" },
+  { date:"Jul 09", pair:"SOL/EUR",  side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1%" },
+  { date:"Jul 08", pair:"BTC/EUR",  side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1%" },
+  { date:"Jul 06", pair:"XRP/EUR",  side:"SELL", pct:"-0.50%", result:"LOSS", reason:"SL -0.5%" },
+  { date:"Jul 04", pair:"ETH/EUR",  side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1%" },
+  { date:"Jul 02", pair:"BTC/EUR",  side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1%" },
 ];
 const ETF_TRADES = [
-  { date:"Jul 10", pair:"QQQ", side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1% · VIX 15.9" },
-  { date:"Jul 08", pair:"SPY", side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1% · VIX 16.2" },
-  { date:"Jul 03", pair:"XLK", side:"SELL", pct:"-0.50%", result:"LOSS", reason:"SL — CPI surprise" },
-  { date:"Jun 29", pair:"IWM", side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1%" },
+  { date:"Jul 10", pair:"SXRV", side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1% · VIX 15.9" },
+  { date:"Jul 08", pair:"SXR8", side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1% · VIX 16.2" },
+  { date:"Jul 03", pair:"QDVE", side:"SELL", pct:"-0.50%", result:"LOSS", reason:"SL — CPI surprise" },
+  { date:"Jun 29", pair:"ZPRR", side:"SELL", pct:"+1.00%", result:"WIN",  reason:"TP +1%" },
 ];
 const ETF_SIGNALS = [
-  { name:"SPY EMA 21 > 50",   value:"✅ Bullish",        ok:true },
+  { name:"SXR8 EMA 21 > 50",   value:"✅ Bullish",        ok:true },
   { name:"RSI (14)",           value:"54 — OK",           ok:true },
   { name:"VIX Level",          value:"17.4 — calm",       ok:true },
-  { name:"Sector RS vs SPY",   value:"QQQ +0.4%",         ok:true },
-  { name:"PDT Guard",          value:"✅ Safe",           ok:true },
+  { name:"Sector RS vs SPY",   value:"SXRV +0.4%",         ok:true },
+  { name:"Entries today",      value:"1 / 2",            ok:true },
   { name:"Open positions",     value:"2 / 4 max",         ok:true },
-  { name:"Overall",            value:"🟢 WATCHING QQQ",   ok:true },
+  { name:"Overall",            value:"🟢 WATCHING SXRV",   ok:true },
 ];
 
 // ============================================================
@@ -103,7 +103,7 @@ const C = {
   yellow:"#F59E0B", crypto:"#F7931A", etf:"#3B82F6",
 };
 const cryptoChart = MONTHS.map((m,i)=>({ month:m, "Crypto Strategy":CRYPTO_STRAT[i], "BTC Buy & Hold":BTC_BH[i] }));
-const etfChart = MONTHS.map((m,i)=>({ month:m, "ETF Strategy":ETF_STRAT[i], "SPY Buy & Hold":SPY_BH[i] }));
+const etfChart = MONTHS.map((m,i)=>({ month:m, "ETF Strategy":ETF_STRAT[i], "S&P 500 Buy & Hold":SPY_BH[i] }));
 const tooltipStyle = {
   contentStyle:{ background:"#0C1523", border:"1px solid #162032", borderRadius:8, color:"#E2E8F0", fontSize:12 },
   labelStyle:{ color:"#4A6080" },
@@ -129,8 +129,8 @@ function PerfChart({ data, lines, title }) {
         <LineChart data={data} margin={{ top:4, right:8, left:0, bottom:0 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#0D1A27" />
           <XAxis dataKey="month" tick={{ fill:C.muted, fontSize:9 }} interval={5} />
-          <YAxis tickFormatter={v=>`$${(v/1000).toFixed(1)}k`} tick={{ fill:C.muted, fontSize:9 }} width={46} />
-          <Tooltip formatter={(v,n)=>[`$${v.toLocaleString()}`,n]} {...tooltipStyle} />
+          <YAxis tickFormatter={v=>`€${(v/1000).toFixed(1)}k`} tick={{ fill:C.muted, fontSize:9 }} width={46} />
+          <Tooltip formatter={(v,n)=>[`€${v.toLocaleString()}`,n]} {...tooltipStyle} />
           <Legend wrapperStyle={{ fontSize:11, paddingTop:8 }} />
           <ReferenceLine y={10000} stroke="#1E3A5F" strokeDasharray="4 4" />
           {lines.map(l=><Line key={l.key} dataKey={l.key} stroke={l.color} dot={false} strokeWidth={2} strokeDasharray={l.dash} />)}
@@ -209,14 +209,14 @@ function OverviewTab() {
         <Metric label="Crypto 3Y Backtest" value="+11.65%" sub="Max DD -1.1% · 5/5 entries only" color={C.green} />
         <Metric label="ETF 3Y Backtest" value="+11.93%" sub="Max DD -2.3% · VIX filtered" color={C.green} />
         <Metric label="Crypto Positions" value="2 / 3" sub="Global cap across all pairs" color={C.crypto} />
-        <Metric label="ETF Positions" value="2 / 4" sub="SPY QQQ open" color={C.etf} />
+        <Metric label="ETF Positions" value="2 / 4" sub="SXR8 SXRV open" color={C.etf} />
         <Metric label="Trades Today" value="2 / 2" sub="Rule 3: done for the day" color={C.yellow} />
         <Metric label="Circuit Breaker" value="Armed" sub="Day P&L +0.4% (trips at -2%)" color={C.green} />
       </div>
 
       <div style={{ background:C.card, border:`1px solid ${C.border}`, borderRadius:14, padding:16 }}>
         <PerfChart
-          title="Both Strategies — 3Y Backtest ($10k start)"
+          title="Both Strategies — 3Y Backtest (€10k start)"
           data={MONTHS.map((m,i)=>({ month:m, "Crypto Strategy":CRYPTO_STRAT[i], "ETF Strategy":ETF_STRAT[i] }))}
           lines={[{ key:"Crypto Strategy", color:C.crypto },{ key:"ETF Strategy", color:C.etf }]}
         />
@@ -241,7 +241,7 @@ function CryptoTab() {
                 <span style={{ color:pnl>=0?C.green:C.red, fontWeight:800, fontSize:14 }}>{pnl>=0?"+":""}{pnl.toFixed(2)}%</span>
               </div>
               <div style={{ display:"flex", justifyContent:"space-between", color:C.muted, fontSize:11 }}>
-                <span>Entry ${p.entry.toLocaleString()} → ${p.current.toLocaleString()}</span>
+                <span>Entry €{p.entry.toLocaleString()} → €{p.current.toLocaleString()}</span>
                 <span>{toTP}% to TP</span>
               </div>
               {/* progress to TP */}
@@ -270,7 +270,7 @@ function CryptoTab() {
           </div>
         ))}
         <div style={{ color:C.muted, fontSize:11, marginTop:10 }}>
-          🟢 5/5 = tradeable · 🟡 4/5 = close but NO trade · Filter: $5M+ vol, ≤0.2% spread
+          🟢 5/5 = tradeable · 🟡 4/5 = close but NO trade · Filter: 5M+ EUR vol, ≤0.2% spread
         </div>
       </div>
 
@@ -300,8 +300,8 @@ function EtfTab() {
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:18 }}>
       <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10 }}>
-        <Metric label="3Y Backtest" value="+11.93%" sub="$10,000 → $11,193" color={C.green} />
-        <Metric label="Max Drawdown" value="-2.32%" sub="SPY B&H had -28%" color={C.yellow} />
+        <Metric label="3Y Backtest" value="+11.93%" sub="€10,000 → €11,193" color={C.green} />
+        <Metric label="Max Drawdown" value="-2.32%" sub="S&P 500 B&H had -28%" color={C.yellow} />
         <Metric label="Win Rate" value="66%" sub="Profit factor 3.85" color={C.etf} />
         <Metric label="Sharpe" value="2.14" sub="Risk-adjusted quality" color={C.etf} />
       </div>
@@ -321,8 +321,8 @@ function EtfTab() {
       </div>
 
       <div style={{ background:C.card, border:`1px solid ${C.border}`, borderRadius:14, padding:16 }}>
-        <PerfChart title="ETF Strategy vs SPY Buy & Hold" data={etfChart}
-          lines={[{ key:"ETF Strategy", color:C.etf },{ key:"SPY Buy & Hold", color:C.red, dash:"5 5" }]} />
+        <PerfChart title="ETF Strategy vs S&P 500 Buy & Hold" data={etfChart}
+          lines={[{ key:"ETF Strategy", color:C.etf },{ key:"S&P 500 Buy & Hold", color:C.red, dash:"5 5" }]} />
         <div style={{ marginTop:14 }}>
           <MonthlyChart data={MONTHS.map((m,i)=>({ month:m, return:ETF_MO[i] }))} title="Monthly Returns" />
         </div>
@@ -333,7 +333,7 @@ function EtfTab() {
       </div>
 
       <div style={{ background:"#0A1628", border:"1px solid #1E3A5F", borderRadius:12, padding:14 }}>
-        <div style={{ color:"#93C5FD", fontWeight:700, fontSize:12, marginBottom:6 }}>Universe: SPY · QQQ · IWM · XLK · XLV · XLE</div>
+        <div style={{ color:"#93C5FD", fontWeight:700, fontSize:12, marginBottom:6 }}>Universe (Xetra, EUR): SXR8 · SXRV · ZPRR · QDVE · QDVG · QDVF — EU versions of SPY · QQQ · IWM · XLK · XLV · XLE</div>
         <div style={{ color:"#F59E0B", fontSize:12, fontWeight:600 }}>⚠️ VIX rules: ≥25 no entries · ≥30 halve positions · ≥40 exit to cash</div>
       </div>
     </div>
@@ -344,10 +344,10 @@ function ArchitectureTab() {
   const files = [
     ["rules.py","Single source of truth. Every risk rule as a pure, tested function. Both bots import it — neither can bypass it."],
     ["scanner.py","Scores symbols 0–5 against entry conditions. Standalone tool + the engine inside crypto_bot."],
-    ["crypto_bot.py","Kraken. Every 15 min: top 30 USD pairs → liquidity filter → 5/5 entries only → max 3 open positions."],
-    ["etf_bot.py","Alpaca. Fixed 6-ETF universe, VIX regime filter, PDT guard, kill switch (--kill)."],
+    ["crypto_bot.py","Kraken. Every 15 min: top 30 EUR pairs → liquidity filter → 5/5 entries only → max 3 open positions."],
+    ["etf_bot.py","Interactive Brokers. 6 EU (UCITS) ETFs on Xetra in EUR, bracket orders held at the broker, VIX filter, kill switch (--kill)."],
     ["backtest.py","Historical validation with FEES and SLIPPAGE modeled — the honest kind."],
-    ["test_bots.py","38 unit tests. Run before every deploy: python3 test_bots.py"],
+    ["test_bots.py","81 unit tests. Run before every deploy: python3 test_bots.py"],
     ["trade_journal.csv","Every fill from both bots. Weekly review + tax records. Git-ignored (private)."],
   ];
   return (
@@ -385,8 +385,8 @@ every 15m:  scan for entries — but ONLY if:
       </div>
 
       <div style={{ background:"#0D2818", border:"1px solid #1A4D2A", borderRadius:12, padding:14 }}>
-        <div style={{ color:"#4ADE80", fontWeight:700, fontSize:12, marginBottom:8 }}>🧪 38 tests — key coverage</div>
-        {["TP triggers at exactly 1% · position ≤ 10% always","cooldowns + daily caps block correctly","circuit breaker trips at -2%, not before","scanner: uptrend scores high, downtrend never READY","liquidity: $5M floor, 0.2% spread ceiling, crossed quotes rejected","global cap: no 4th position, ever"].map((t,i)=>(
+        <div style={{ color:"#4ADE80", fontWeight:700, fontSize:12, marginBottom:8 }}>🧪 81 tests — key coverage</div>
+        {["TP triggers at exactly 1% · position ≤ 10% always","cooldowns + daily caps block correctly","circuit breaker trips at -2%, not before","scanner: uptrend scores high, downtrend never READY","liquidity: 5M floor, 0.2% spread ceiling, crossed quotes rejected","IBKR: bracket exits, your own holdings left alone","global cap: no 4th position, ever"].map((t,i)=>(
           <div key={i} style={{ color:"#6EE7B7", fontSize:11, paddingLeft:8, marginBottom:3, fontFamily:"monospace" }}>✓ {t}</div>
         ))}
       </div>
@@ -410,7 +410,7 @@ export default function App() {
         <div style={{ marginBottom:18 }}>
           <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start" }}>
             <div>
-              <div style={{ color:C.muted, fontSize:11, fontWeight:700, textTransform:"uppercase", letterSpacing:1 }}>Algorithmic Trading System v3.0</div>
+              <div style={{ color:C.muted, fontSize:11, fontWeight:700, textTransform:"uppercase", letterSpacing:1 }}>Algorithmic Trading System v4.0</div>
               <h1 style={{ color:C.text, fontSize:21, fontWeight:900, margin:"4px 0 0 0" }}>Multi-Pair Trading Dashboard</h1>
             </div>
             <div style={{ textAlign:"right" }}>
@@ -419,7 +419,7 @@ export default function App() {
             </div>
           </div>
           <div style={{ display:"flex", gap:8, marginTop:12 }}>
-            {[["🟠 Crypto / Kraken","top 30 pairs"],["🔵 ETFs / Alpaca","6 instruments"]].map(([n,s])=>(
+            {[["🟠 Crypto / Kraken","top 30 pairs"],["🔵 ETFs / IBKR","6 UCITS ETFs"]].map(([n,s])=>(
               <div key={n} style={{ background:C.card, border:`1px solid ${C.border}`, borderRadius:20, padding:"5px 12px", display:"flex", alignItems:"center", gap:6 }}>
                 <div style={{ width:6, height:6, borderRadius:"50%", background:C.green }} />
                 <span style={{ color:C.text, fontSize:12, fontWeight:600 }}>{n}</span>

@@ -3,7 +3,7 @@ rules.py — Shared strategy rules for both bots.
 Pure functions, no exchange dependencies → fully unit-testable.
 
 RULES (Non-negotiable):
-  Rule 1 → Take profit at exactly +1%
+  Rule 1 → Take profit at +1% (default; each bot can set its own in .env)
   Rule 2 → Max 10% of portfolio per position
   Rule 3 → No overtrading: cooldown + daily trade cap
   Rule 4 → Daily loss circuit breaker at -2% (the one you forgot!)
@@ -29,14 +29,34 @@ def position_size(portfolio_value: float, price: float) -> float:
     return round((portfolio_value * MAX_POSITION_PCT) / price, 4)
 
 
-def should_take_profit(entry: float, current: float) -> bool:
-    """Rule 1: exit at exactly +1%."""
-    return (current - entry) / entry >= TAKE_PROFIT_PCT
+def should_take_profit(entry: float, current: float, tp: float = TAKE_PROFIT_PCT) -> bool:
+    """Rule 1: exit once the gain reaches tp (default +1%)."""
+    return (current - entry) / entry >= tp
 
 
-def should_stop_loss(entry: float, current: float) -> bool:
-    """Exit at -0.5%."""
-    return (entry - current) / entry >= STOP_LOSS_PCT
+def should_stop_loss(entry: float, current: float, sl: float = STOP_LOSS_PCT) -> bool:
+    """Exit once the loss reaches sl (default -0.5%)."""
+    return (entry - current) / entry >= sl
+
+
+def parse_pct(value, default: float, low: float = 0.1, high: float = 10.0) -> float:
+    """Read a percentage setting from .env, e.g. '1' or '1.5' (meaning %),
+    and return it as a fraction (0.01, 0.015). Anything missing, unreadable
+    or outside low..high percent falls back to the default."""
+    try:
+        pct = float(str(value).strip().rstrip("%"))
+    except (TypeError, ValueError):
+        return default
+    if not (low <= pct <= high):
+        return default
+    return pct / 100
+
+
+def round_down(value: float, decimals: int) -> float:
+    """Round down to a number of decimals (for order sizes: never buy more than allowed)."""
+    from decimal import Decimal, ROUND_FLOOR
+    q = Decimal(1).scaleb(-int(decimals))
+    return float(Decimal(str(value)).quantize(q, rounding=ROUND_FLOOR))
 
 
 def cooldown_clear(last_trade: datetime, now: datetime,
@@ -80,7 +100,7 @@ def vix_action(vix: float) -> str:
     return "OK"
 
 
-def etf_entry_ok(ema21, ema50, rsi, vix, rel_strength_vs_spy,
+def etf_entry_ok(ema21, ema50, rsi, vix, rel_strength_vs_spy,  # "spy" = the benchmark ETF (SXR8)
                  days_since_last: int, open_positions: int,
                  max_open: int = 4, cooldown_days: int = 2) -> bool:
     """ETF bot: ALL conditions must be true."""
@@ -96,7 +116,7 @@ def etf_entry_ok(ema21, ema50, rsi, vix, rel_strength_vs_spy,
 
 # ── Multi-pair crypto bot rules ─────────────────────────────
 MAX_OPEN_CRYPTO      = 3         # global cap across ALL pairs
-MIN_24H_VOLUME_USD   = 5_000_000 # liquidity floor: $5M/day minimum
+MIN_24H_VOLUME_USD   = 5_000_000 # liquidity floor: 5M/day minimum, in the quote currency (EUR or USD)
 MAX_SPREAD_PCT       = 0.002     # 0.2% max bid/ask spread
 
 

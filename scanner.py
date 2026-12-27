@@ -8,8 +8,8 @@ Usage as a library:
     from scanner import scan_crypto, scan_stocks
 
 Standalone:
-    python3 scanner.py --market crypto   # top Kraken USD pairs
-    python3 scanner.py --market stocks   # liquid ETF/stock universe (needs Alpaca keys)
+    python3 scanner.py --market crypto   # top Kraken pairs in QUOTE_CURRENCY (EUR by default)
+    python3 scanner.py --market stocks   # EU (UCITS) ETFs on Xetra, free Yahoo data, no keys
 """
 import os
 import time
@@ -24,12 +24,22 @@ import rules
 log = logging.getLogger(__name__)
 
 # ── Config ──────────────────────────────────────────────────
-CRYPTO_MAX_PAIRS   = 30     # scan top-N USD pairs by volume (rate-limit friendly)
+CRYPTO_MAX_PAIRS   = 30     # scan top-N pairs by volume (rate-limit friendly)
 KRAKEN_CALL_DELAY  = 1.1    # seconds between public calls (Kraken ~1/sec limit)
-STOCK_UNIVERSE     = [      # liquid, tight-spread instruments only
-    "SPY","QQQ","IWM","DIA","XLK","XLV","XLE","XLF","XLI","XLY",
-    "XLP","XLU","XLB","XLRE","SMH","IBB","GDX","EEM","EFA","TLT",
-]
+
+# Kraken names the same currency two ways (legacy "ZEUR", newer "EUR")
+QUOTE_CODES = {"EUR": ("ZEUR", "EUR"), "USD": ("ZUSD", "USD")}
+
+
+def quote_currency() -> str:
+    """QUOTE_CURRENCY in .env: EUR (default, natural for a Slovak account) or USD."""
+    q = os.getenv("QUOTE_CURRENCY", "EUR").upper().strip()
+    return q if q in QUOTE_CODES else "EUR"
+
+
+def is_quote_pair(pair_info: dict, quote: str) -> bool:
+    """True for a spot pair quoted in `quote`; skips Kraken's dark-pool '.d' pairs."""
+    return pair_info.get("quote") in QUOTE_CODES[quote] and not pair_info.get("altname", "").endswith(".d")
 MIN_SCORE          = 3      # candidate must pass at least N of 5 conditions to be listed
 TOP_N              = 5      # return at most this many candidates
 
@@ -44,7 +54,7 @@ class Candidate:
 
     def __str__(self):
         flag = "🟢 READY" if self.entry_ready else f"🟡 {self.score}/5"
-        return f"{flag}  {self.symbol:<10} ${self.price:,.2f}  {self.conditions}"
+        return f"{flag}  {self.symbol:<10} {self.price:,.2f}  {self.conditions}"
 
 
 # ── Shared indicator math ───────────────────────────────────
@@ -97,16 +107,17 @@ def scan_crypto(max_pairs: int = CRYPTO_MAX_PAIRS) -> list[Candidate]:
     import krakenex
     api = krakenex.API()  # public endpoints — no keys needed
 
-    # 1. Discover USD pairs
+    # 1. Discover pairs in the chosen quote currency
+    quote = quote_currency()
     pairs_resp = api.query_public("AssetPairs")
-    usd_pairs = [k for k, v in pairs_resp["result"].items()
-                 if v.get("quote") in ("ZUSD", "USD") and ".d" not in k]
+    pairs = [k for k, v in pairs_resp["result"].items()
+             if is_quote_pair(v, quote) and ".d" not in k]
 
     # 2. Rank by 24h volume via Ticker (single batched call)
-    tick = api.query_public("Ticker", {"pair": ",".join(usd_pairs[:200])})
+    tick = api.query_public("Ticker", {"pair": ",".join(pairs[:200])})
     vols = {k: float(v["v"][1]) * float(v["c"][0]) for k, v in tick["result"].items()}
     top = sorted(vols, key=vols.get, reverse=True)[:max_pairs]
-    log.info(f"Scanning top {len(top)} Kraken USD pairs by volume…")
+    log.info(f"Scanning top {len(top)} Kraken {quote} pairs by volume…")
 
     # 3. Score each (throttled — Kraken public limit ~1 call/sec)
     out = []
@@ -125,25 +136,19 @@ def scan_crypto(max_pairs: int = CRYPTO_MAX_PAIRS) -> list[Candidate]:
     return rank_candidates(out)
 
 
-# ── Stock scanner (Alpaca) ──────────────────────────────────
+# ── ETF scanner (EU UCITS ETFs on Xetra, free Yahoo Finance data) ──
 def scan_stocks(universe: list[str] = None) -> list[Candidate]:
-    from datetime import datetime, timedelta
-    from alpaca.data.historical import StockHistoricalDataClient
-    from alpaca.data.requests import StockBarsRequest
-    from alpaca.data.timeframe import TimeFrame
+    import yfinance as yf
+    import etf_logic
 
-    universe = universe or STOCK_UNIVERSE
-    client = StockHistoricalDataClient(os.getenv("ALPACA_API_KEY"), os.getenv("ALPACA_SECRET_KEY"))
-
-    # One batched request for the whole universe — rate-limit friendly
-    req = StockBarsRequest(symbol_or_symbols=universe, timeframe=TimeFrame.Day,
-                           start=datetime.utcnow() - timedelta(days=200))
-    bars = client.get_stock_bars(req).df
-
+    universe = universe or etf_logic.SCAN_UNIVERSE
     out = []
     for symbol in universe:
         try:
-            df = bars.xs(symbol).reset_index()
+            hist = yf.Ticker(etf_logic.yahoo_ticker(symbol)).history(period="1y", interval="1d")
+            if hist is None or hist.empty:
+                raise RuntimeError("no data")
+            df = hist.rename(columns=str.lower).reset_index()[["close", "volume"]].astype(float)
             df = _indicators(df)
             score, ready, cond = score_candidate(df)
             out.append(Candidate(symbol, float(df.iloc[-1]["close"]), score, ready, cond))
