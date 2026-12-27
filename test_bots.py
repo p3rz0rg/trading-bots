@@ -1047,5 +1047,260 @@ class TestReconcile(unittest.TestCase):
             os.chdir(old); tmp.cleanup()
 
 
+
+# ── Bitvavo: the low-fee exchange option ────────────────────
+class FakeBitvavo:
+    """Stands in for api.bitvavo.com. Records every request; fills orders as told."""
+    def __init__(self, fill="full"):
+        self.fill = fill                  # full | partial | none
+        self.calls = []                   # (method, path_with_query, headers, body)
+        self.orders = {}
+        self.n = 0
+        self.balances = [{"symbol": "EUR", "available": "40.00", "inOrder": "10.00"},
+                         {"symbol": "BTC", "available": "0.001", "inOrder": "0"}]
+
+    def __call__(self, method, url, headers, body):
+        import urllib.parse as up
+        u = up.urlparse(url)
+        q = dict(up.parse_qsl(u.query))
+        path = u.path.replace("/v2", "", 1)
+        self.calls.append((method, u.path + (("?" + u.query) if u.query else ""), headers, body))
+        if path == "/markets":
+            return 200, [
+                {"market": "BTC-EUR", "status": "trading", "base": "BTC", "quote": "EUR",
+                 "tickSize": "1", "quantityDecimals": 8, "minOrderInBaseAsset": "0.00001",
+                 "minOrderInQuoteAsset": "5", "orderTypes": ["market", "limit"]},
+                {"market": "ETH-EUR", "status": "trading", "base": "ETH", "quote": "EUR",
+                 "tickSize": "0.01", "quantityDecimals": 4, "minOrderInBaseAsset": "0.001",
+                 "minOrderInQuoteAsset": "5", "orderTypes": ["market", "limit"]},
+                {"market": "BTC-USDC", "status": "trading", "base": "BTC", "quote": "USDC", "tickSize": "1"},
+                {"market": "OLD-EUR", "status": "halted", "base": "OLD", "quote": "EUR", "tickSize": "0.1"}]
+        if path == "/ticker/24h":
+            return 200, [
+                {"market": "BTC-EUR", "last": "80000", "bid": "79990", "ask": "80010", "volumeQuote": "90000000"},
+                {"market": "ETH-EUR", "last": "3000", "bid": None, "ask": None, "volumeQuote": "0"},
+                {"market": "BTC-USDC", "last": "80000", "bid": "1", "ask": "2", "volumeQuote": "1"}]
+        if path == "/ticker/book":
+            return 200, {"market": q["market"], "bid": "79990", "ask": "80010"}
+        if path.endswith("/candles"):
+            return 200, [[3000, "1", "1", "1", "103", "7"], [2000, "1", "1", "1", "102", "6"],
+                         [1000, "1", "1", "1", "101", "5"]]          # newest first, as Bitvavo sends
+        if path == "/balance":
+            return 200, self.balances
+        if path == "/order" and method == "POST":
+            b = json.loads(body)
+            if b.get("operatorId") is None:
+                return 400, {"errorCode": 203, "error": "operatorId missing"}
+            self.n += 1
+            oid = f"o{self.n}"
+            amount = float(b["amount"])
+            price = float(b.get("price") or 80000)
+            filled = {"full": amount, "partial": amount / 2, "none": 0.0}[self.fill]
+            status = {"full": "filled", "partial": "partiallyFilled", "none": "new"}[self.fill]
+            self.orders[oid] = {"orderId": oid, "market": b["market"], "status": status,
+                                "amount": b["amount"], "filledAmount": str(filled),
+                                "filledAmountQuote": str(filled * price)}
+            return 200, self.orders[oid]
+        if path == "/order" and method == "GET":
+            if q["orderId"] not in self.orders:
+                return 404, {"errorCode": 240, "error": "No order found."}
+            return 200, self.orders[q["orderId"]]
+        if path == "/order" and method == "DELETE":
+            if "operatorId" not in q:
+                return 400, {"errorCode": 203, "error": "operatorId missing"}
+            o = self.orders.get(q["orderId"])
+            if o is None or o["status"] not in ("new", "partiallyFilled"):
+                return 404, {"errorCode": 240, "error": "No order found."}
+            o["status"] = "canceled"
+            return 200, {"orderId": q["orderId"]}
+        if path == "/ordersOpen":
+            return 200, [o for o in self.orders.values() if o["status"] in ("new", "partiallyFilled")]
+        return 404, {"errorCode": 110, "error": "not found"}
+
+
+class TestBitvavo(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _install_stubs()
+        import exchanges
+        cls.X = exchanges
+
+    def make(self, fill="full"):
+        fake = FakeBitvavo(fill)
+        ex = self.X.Bitvavo(transport=fake, key="k" * 64, secret="bitvavo", operator_id=4242,
+                            clock=lambda: 1548172481.125)
+        return ex, fake
+
+    def test_signature_matches_bitvavo_docs(self):
+        ex, _ = self.make()
+        body = json.dumps({"market": "BTC-EUR", "side": "buy", "price": "5000", "amount": "1.23",
+                           "orderType": "limit"}, separators=(",", ":"))
+        self.assertEqual(ex.signature(1548172481125, "POST", "/v2/order", body),
+                         "44d022723a20973a18f7ee97398b9fdd405d2d019c8d39e24b8cc0dcb39ca016")
+
+    def test_signed_requests_carry_a_valid_signature_public_ones_none(self):
+        ex, fake = self.make()
+        ex.markets("EUR")
+        ex.balances()
+        (_, _, pub_headers, _), (m, path, h, body) = fake.calls
+        self.assertNotIn("Bitvavo-Access-Key", pub_headers)
+        self.assertEqual(h["Bitvavo-Access-Timestamp"], "1548172481125")
+        self.assertEqual(h["Bitvavo-Access-Signature"], ex.signature(1548172481125, m, path, ""))
+
+    def test_markets_rules_and_rounding(self):
+        ex, _ = self.make()
+        self.assertEqual(sorted(ex.markets("EUR")), ["BTC-EUR", "ETH-EUR"])   # no USDC, no halted
+        self.assertEqual(ex.round_price("ETH-EUR", 3000.126), 3000.13)          # tick 0.01
+        self.assertEqual(ex.round_price("BTC-EUR", 80000.6), 80001.0)           # tick 1
+        self.assertEqual(ex.round_qty("ETH-EUR", 0.123456), 0.1234)             # 4 decimals, rounded down
+        self.assertTrue(ex.too_small("BTC-EUR", 0.00005, 80000))                # €4 < €5 minimum
+        self.assertFalse(ex.too_small("BTC-EUR", 0.0001, 80000))                # €8
+
+    def test_older_markets_without_tick_size_use_significant_digits(self):
+        X = self.X
+        self.assertEqual(X.round_significant(80123.456, 5), 80123.0)
+        self.assertEqual(X.round_significant(0.000123456, 5), 0.00012346)
+        ex, _ = self.make()
+        ex.info["OLD-EUR"] = {"tick": None, "sig": 5, "lot_dec": 8, "ordermin": 0, "min_quote": 5, "base": "OLD"}
+        self.assertEqual(ex.round_price("OLD-EUR", 1.234567), 1.2346)
+
+    def test_tickers_skip_markets_without_a_book(self):
+        ex, _ = self.make()
+        rows = ex.tickers(ex.markets("EUR"))
+        self.assertEqual([r["pair"] for r in rows], ["BTC-EUR"])
+        self.assertEqual(rows[0]["vol"], 90_000_000.0)
+
+    def test_candles_come_out_oldest_first(self):
+        ex, _ = self.make()
+        df = ex.candles("BTC-EUR", 240)
+        self.assertEqual(df["close"].tolist(), [101.0, 102.0, 103.0])
+        self.assertEqual(df["volume"].tolist(), [5.0, 6.0, 7.0])
+
+    def test_order_body_has_operator_id_and_plain_numbers(self):
+        ex, fake = self.make()
+        ex.limit_order("BTC-EUR", "buy", 0.00001, 80000.0)
+        body = json.loads(fake.calls[-1][3])
+        self.assertEqual(body["operatorId"], 4242)          # a number, as Bitvavo requires
+        self.assertEqual(body["amount"], "0.00001")         # never "1e-05"
+        self.assertEqual(body["price"], "80000")
+
+    def test_balances_and_reconcile(self):
+        ex, _ = self.make()
+        b = ex.balances()
+        self.assertEqual(b["EUR"], 50.0)                    # available + in orders
+        self.assertEqual(ex.quote_balance("EUR"), 50.0)
+        import importlib
+        R = importlib.import_module("reconcile")
+        f = R.check_crypto({"BTC-EUR": {"qty": 0.01, "base": "BTC"}}, b,
+                           balance_of=ex.asset_balance, exchange="Bitvavo")
+        self.assertEqual(f[0]["level"], "ERROR")            # bot thinks 0.01, Bitvavo has 0.001
+        self.assertIn("Bitvavo", f[0]["message"])
+
+    def test_errors_are_clear(self):
+        ex, _ = self.make()
+        with self.assertRaises(self.X.BitvavoError) as cm:
+            ex._request("GET", "/nothing")
+        self.assertEqual(cm.exception.code, 110)
+
+    def test_cancelling_an_order_that_just_filled_is_not_an_error(self):
+        ex, fake = self.make("full")
+        oid = ex.limit_order("BTC-EUR", "buy", 0.001, 80000)
+        ex.cancel("BTC-EUR", oid)                           # Bitvavo refuses; the order is filled
+        self.assertEqual(ex.get_order("BTC-EUR", oid)["filled"], 0.001)
+        with self.assertRaises(self.X.BitvavoError):
+            ex.cancel("BTC-EUR", "never-existed")           # a real problem is still raised
+
+    def test_missing_keys_stop_live_mode(self):
+        ex = self.X.Bitvavo(transport=FakeBitvavo(), key="", secret="")
+        with self.assertRaises(SystemExit):
+            ex.check_keys()
+
+    def test_bitvavo_fee_makes_the_1pct_target_workable(self):
+        self.assertAlmostEqual(rules.breakeven_win_rate(0.01, 0.005, self.X.Bitvavo.default_fee), 0.6667, places=3)
+        self.assertAlmostEqual(rules.breakeven_win_rate(0.01, 0.005, 0.0015), 0.5333, places=3)
+        self.assertIsNone(rules.fee_warning(0.01, 0.005, self.X.Bitvavo.default_fee))
+
+    def test_choosing_the_exchange(self):
+        old = os.environ.get("CRYPTO_EXCHANGE")
+        try:
+            os.environ["CRYPTO_EXCHANGE"] = "Bitvavo"
+            self.assertEqual(self.X.exchange_name(), "bitvavo")
+            os.environ["CRYPTO_EXCHANGE"] = "binance"
+            self.assertEqual(self.X.exchange_name(), "kraken")      # unknown → the default
+        finally:
+            if old is None:
+                os.environ.pop("CRYPTO_EXCHANGE", None)
+            else:
+                os.environ["CRYPTO_EXCHANGE"] = old
+
+
+class TestCryptoBotOnBitvavo(unittest.TestCase):
+    """The crypto bot's live order path, run against the fake Bitvavo."""
+    setUpClass = classmethod(TestCryptoPaperOrders.setUpClass.__func__)
+    tearDownClass = classmethod(TestCryptoPaperOrders.tearDownClass.__func__)
+
+    def _live(self, fill):
+        import exchanges
+        cb = self.cb
+        fake = FakeBitvavo(fill)
+        ex = exchanges.Bitvavo(transport=fake, key="k" * 64, secret="s", operator_id=7)
+        ex.markets("EUR")
+        clock = {"t": 0.0}
+        def tick():
+            clock["t"] += 1.0
+            return clock["t"]
+        saved = (cb.EX, cb.PAPER, cb.time)
+        cb.EX, cb.PAPER = ex, False
+        cb.time = NS(sleep=lambda s: clock.__setitem__("t", clock["t"] + s), time=tick)
+        try:
+            return cb.place_order("BTC-EUR", "buy", 0.0001234567, 80000.4), fake
+        finally:
+            cb.EX, cb.PAPER, cb.time = saved
+
+    def test_full_fill(self):
+        (filled, avg), fake = self._live("full")
+        self.assertEqual(filled, 0.00012345)              # rounded down to 8 decimals
+        self.assertEqual(avg, 80000.0)                    # rounded to the tick, then filled there
+        self.assertFalse(any(c[0] == "DELETE" for c in fake.calls))
+
+    def test_partial_fill_cancels_the_rest(self):
+        (filled, _), fake = self._live("partial")
+        self.assertAlmostEqual(filled, 0.000061725)
+        deletes = [c for c in fake.calls if c[0] == "DELETE"]
+        self.assertEqual(len(deletes), 1)
+        self.assertIn("operatorId=7", deletes[0][1])
+
+    def test_no_fill_means_no_position(self):
+        (filled, _), _ = self._live("none")
+        self.assertEqual(filled, 0.0)
+
+    def test_positions_from_another_exchange_block_the_start(self):
+        cb = self.cb
+        st = {"exchange": "bitvavo", "positions": {"BTC-EUR": {"qty": 1, "entry": 1, "base": "BTC"}}}
+        self.assertIn("bitvavo", cb.exchange_mismatch(st) or "")     # the bot here runs on Kraken
+        self.assertIsNone(cb.exchange_mismatch({"exchange": "bitvavo", "positions": {}}))
+        self.assertIsNone(cb.exchange_mismatch({"exchange": cb.EXCHANGE, "positions": {"X": {}}}))
+
+
+class TestScannerOnBitvavo(unittest.TestCase):
+    def test_scan_uses_the_chosen_exchange(self):
+        _install_stubs()
+        import exchanges
+        import scanner
+        fake = FakeBitvavo()
+        saved = exchanges.get
+        exchanges.get = lambda name=None, transport=None: exchanges.Bitvavo(transport=fake)
+        saved_sleep = scanner.time.sleep
+        scanner.time.sleep = lambda s: None
+        try:
+            scanner.scan_crypto(exchange="bitvavo")
+        finally:
+            exchanges.get = saved
+            scanner.time.sleep = saved_sleep
+        paths = [c[1] for c in fake.calls]
+        self.assertIn("/v2/markets", paths)
+        self.assertTrue(any(p.startswith("/v2/BTC-EUR/candles") for p in paths))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

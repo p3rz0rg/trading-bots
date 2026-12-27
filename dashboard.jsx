@@ -349,7 +349,8 @@ function ArchitectureTab() {
     ["backtest.py","Historical validation with FEES and SLIPPAGE modeled — the honest kind."],
     ["reconcile.py","Daily broker check: the bots' saved state vs. Kraken and IBKR. Read-only, alerts by phone."],
     ["ops.py","Safe shutdown, heartbeat, freeze watchdog, saved state. Lets the bots run 24/7 in Docker or on a NAS."],
-    ["test_bots.py","101 unit tests. Run before every deploy: python3 test_bots.py"],
+    ["exchanges.py","Connections to Kraken and Bitvavo (lower fees, suits small accounts). Same rules on both."],
+    ["test_bots.py","119 unit tests. Run before every deploy: python3 test_bots.py"],
     ["trade_journal.csv","Every fill from both bots. Weekly review + tax records. Git-ignored (private)."],
   ];
   return (
@@ -387,7 +388,7 @@ every 15m:  scan for entries — but ONLY if:
       </div>
 
       <div style={{ background:"#0D2818", border:"1px solid #1A4D2A", borderRadius:12, padding:14 }}>
-        <div style={{ color:"#4ADE80", fontWeight:700, fontSize:12, marginBottom:8 }}>🧪 101 tests — key coverage</div>
+        <div style={{ color:"#4ADE80", fontWeight:700, fontSize:12, marginBottom:8 }}>🧪 119 tests — key coverage</div>
         {["TP triggers at exactly 1% · position ≤ 10% always","cooldowns + daily caps block correctly","circuit breaker trips at -2%, not before","scanner: uptrend scores high, downtrend never READY","liquidity: 5M floor, 0.2% spread ceiling, crossed quotes rejected","IBKR: bracket exits, your own holdings left alone","global cap: no 4th position, ever","restart keeps crypto positions · stop signal never cuts an order","broker check catches missing stops and phantom coins"].map((t,i)=>(
           <div key={i} style={{ color:"#6EE7B7", fontSize:11, paddingLeft:8, marginBottom:3, fontFamily:"monospace" }}>✓ {t}</div>
         ))}

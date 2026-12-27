@@ -23,7 +23,7 @@ You don't need Docker to try the bots. The plain `python3 crypto_bot.py` setup i
 
 | Container | What it does | Turned on by |
 |---|---|---|
-| `crypto-bot` | The Kraken crypto bot | `COMPOSE_PROFILES` contains `crypto` |
+| `crypto-bot` | The crypto bot, on Kraken or Bitvavo (`CRYPTO_EXCHANGE`) | `COMPOSE_PROFILES` contains `crypto` |
 | `ib-gateway` | Interactive Brokers' IB Gateway, logged in for you | `COMPOSE_PROFILES` contains `etf` |
 | `etf-bot` | The IBKR ETF bot, talking to `ib-gateway` | `COMPOSE_PROFILES` contains `etf` |
 | `reconcile` | The daily broker check (read-only, never trades) | always |
@@ -98,7 +98,7 @@ Run the tests inside the image once, to be sure the build is good:
 ```bash
 docker compose run --rm --no-deps reconcile python -m pytest /app/test_bots.py -q
 ```
-It should end with `101 passed`.
+It should end with `119 passed`.
 
 ## IB Gateway in Docker
 
@@ -134,7 +134,7 @@ docker compose run --rm crypto-bot python /app/crypto_bot.py --kill
 docker compose stop etf-bot
 docker compose run --rm etf-bot python /app/etf_bot.py --kill
 ```
-The crypto kill switch cancels open Kraken orders and sells the positions the bot saved. The ETF one cancels the bot's orders and sells only the bot's own positions. Start the bot again later with `docker compose start crypto-bot`.
+The crypto kill switch cancels open orders on the bot's exchange and sells the positions the bot saved. The ETF one cancels the bot's orders and sells only the bot's own positions. Start the bot again later with `docker compose start crypto-bot`.
 
 **Your files** are in `data/`: `trade_journal.csv` (every trade, keep it for taxes), `reconcile_report.txt` (every broker check), `*_state.json` (what the bots remember), `*.log` (bot logs, rotated at 5 MB).
 
@@ -159,7 +159,7 @@ Test it: `docker compose exec reconcile python -c "import ops; print(ops.notify(
 
 - **No ports are opened.** IB Gateway is reachable only from the other containers. Anyone who can reach its API port can trade your account, so never publish ports 4001–4004 or forward them on your router.
 - **`.env` now holds your IBKR password** when you use the `ib-gateway` container. Keep it at `chmod 600`, never commit it (it's in `.gitignore`), and use the paper login until you go live.
-- **Kraken keys without Withdraw permission,** as always.
+- **Kraken and Bitvavo keys without Withdraw permission,** as always.
 - Don't expose the machine running the bots to the internet. For remote access, use a VPN such as Tailscale, not port forwarding.
 
 ## Troubleshooting

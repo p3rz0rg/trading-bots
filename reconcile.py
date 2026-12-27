@@ -5,21 +5,21 @@ reconcile.py — daily check that each bot agrees with its broker.
 Most of the expensive bugs in trading bots are silent: the bot thinks it holds
 something the broker doesn't (or the other way round), or a position sits there
 without its take profit and stop. This compares what the bots saved with what
-Kraken and IBKR actually report, and says plainly if anything is off.
+Kraken or Bitvavo and IBKR actually report, and says plainly if anything is off.
 
 It only READS. It never places, changes or cancels an order.
 
     python3 reconcile.py                 # check once, exit 1 if there's a problem
-    python3 reconcile.py --only crypto   # just Kraken (or: --only etf)
+    python3 reconcile.py --only crypto   # just the crypto exchange (or: --only etf)
     python3 reconcile.py --loop          # every day at RECONCILE_AT (UTC), for Docker
 
 Results are printed, appended to reconcile_report.txt, and, if NOTIFY_URL is set,
 problems are sent to your phone.
 
 What it checks
-  Kraken (crypto_state.json vs. your Kraken balances)
-    ERROR  the bot thinks it holds more of a coin than Kraken shows
-    INFO   Kraken shows more than the bot holds (usually coins you bought yourself)
+  Kraken or Bitvavo (crypto_state.json vs. your balances on that exchange)
+    ERROR  the bot thinks it holds more of a coin than the exchange shows
+    INFO   the exchange shows more than the bot holds (usually coins you bought yourself)
   IBKR (etf_state.json vs. positions and open orders at IBKR)
     ERROR  a bot position has no stop loss at IBKR, or more shares are for sale
            than are held (if filled, that would open a short position)
@@ -53,66 +53,63 @@ def finding(level: str, bot: str, symbol: str, message: str) -> dict:
     return {"level": level, "bot": bot, "symbol": symbol, "message": message}
 
 
-# ── Kraken ──────────────────────────────────────────────────
+# ── Crypto exchange (Kraken or Bitvavo) ─────────────────────
 def asset_balance(balances: dict, base: str) -> float | None:
-    """Kraken balance of one asset. Kraken names some assets two ways (XXBT / XBT)
-    and shows flexible-earn balances with a .F suffix; all of them count.
-    None if the asset doesn't appear at all."""
-    if not base:
-        return None
-    names = {base}
-    if len(base) == 4 and base[0] in "XZ":
-        names.add(base[1:])                 # XXBT -> XBT, XETH -> ETH
-    names |= {f"{n}.F" for n in list(names)}
-    found = [float(balances[k]) for k in balances if k in names]
-    return sum(found) if found else None
+    """Kraken's naming (XXBT / XBT, .F earn balances). Kept for compatibility."""
+    import exchanges
+    return exchanges.Kraken.asset_balance(balances, base)
 
 
-def check_crypto(positions: dict, balances: dict, tol: float = TOLERANCE) -> list[dict]:
+def check_crypto(positions: dict, balances: dict, tol: float = TOLERANCE,
+                 balance_of=None, exchange: str = "Kraken") -> list[dict]:
+    balance_of = balance_of or asset_balance
     out = []
     for pair, pos in positions.items():
         qty = float(pos.get("qty", 0))
-        held = asset_balance(balances, pos.get("base", ""))
+        held = balance_of(balances, pos.get("base", ""))
         if held is None:
             if not pos.get("base"):
                 out.append(finding("WARN", "crypto", pair,
-                                   "saved without its asset name (older version); check it on Kraken by hand"))
+                                   f"saved without its asset name (older version); check it on {exchange} by hand"))
             else:
                 out.append(finding("ERROR", "crypto", pair,
-                                   f"bot holds {qty:g}, but Kraken shows no {pos['base']} at all"))
+                                   f"bot holds {qty:g}, but {exchange} shows no {pos['base']} at all"))
             continue
         if held < qty * (1 - tol):
             out.append(finding("ERROR", "crypto", pair,
-                               f"bot thinks it holds {qty:g}, Kraken shows {held:g}. The bot would try to "
+                               f"bot thinks it holds {qty:g}, {exchange} shows {held:g}. The bot would try to "
                                "sell coins that aren't there. Fix crypto_state.json or sell by hand."))
         elif held > qty * (1 + tol):
             out.append(finding("INFO", "crypto", pair,
-                               f"Kraken shows {held:g}, the bot manages {qty:g} (the rest is probably yours)"))
+                               f"{exchange} shows {held:g}, the bot manages {qty:g} (the rest is probably yours)"))
         else:
-            out.append(finding("OK", "crypto", pair, f"{qty:g} held, matches Kraken"))
+            out.append(finding("OK", "crypto", pair, f"{qty:g} held, matches {exchange}"))
     return out
 
 
-def run_crypto_check() -> list[dict]:
+def run_crypto_check(ex=None) -> list[dict]:
+    import exchanges
     state_file = "crypto_state.json"
     paper = os.getenv("CRYPTO_PAPER", os.getenv("PAPER", "true")).lower() == "true"
-    state = ops.load_json(state_file, {"positions": {}})
+    state = ops.load_json(state_file, {"positions": {}, "exchange": None})
     positions = state.get("positions") or {}
+    name = (state.get("exchange") if positions and state.get("exchange") else None) or exchanges.exchange_name()
+    label = name.capitalize()
     if paper:
         return [finding("INFO", "crypto", "-",
-                        f"paper mode: {len(positions)} simulated position(s), nothing at Kraken to compare")]
-    import krakenex
-    api = krakenex.API()
-    api.key = (os.getenv("KRAKEN_API_KEY") or "").strip()
-    api.secret = (os.getenv("KRAKEN_SECRET_KEY") or "").strip()
-    if not api.key or not api.secret:
-        return [finding("ERROR", "crypto", "-", "KRAKEN_API_KEY / KRAKEN_SECRET_KEY missing from .env")]
-    result = api.query_private("Balance")
-    if result.get("error"):
-        return [finding("ERROR", "crypto", "-", f"Kraken refused the balance request: {result['error']}")]
-    found = check_crypto(positions, result.get("result", {}))
+                        f"paper mode ({label}): {len(positions)} simulated position(s), nothing to compare")]
+    ex = ex or exchanges.get(name)
+    try:
+        ex.check_keys()
+    except SystemExit as e:
+        return [finding("ERROR", "crypto", "-", str(e).lstrip("❌ "))]
+    try:
+        balances = ex.balances()
+    except Exception as e:
+        return [finding("ERROR", "crypto", "-", f"{label} refused the balance request: {e}")]
+    found = check_crypto(positions, balances, balance_of=ex.asset_balance, exchange=label)
     if not positions:
-        found.append(finding("OK", "crypto", "-", "bot holds no positions"))
+        found.append(finding("OK", "crypto", "-", f"bot holds no positions on {label}"))
     return found
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-crypto_bot.py — Multi-pair crypto bot for Kraken
-──────────────────────────────────────────────────
+crypto_bot.py — Multi-pair crypto bot for Kraken or Bitvavo
+────────────────────────────────────────────────────────────
 "The professional middle ground": wider opportunity set, same discipline.
 
   • Scans the top 30 pairs by 24h volume, quoted in EUR by default
@@ -18,9 +18,9 @@ crypto_bot.py — Multi-pair crypto bot for Kraken
     so a restart (Docker, a reboot, Ctrl+C) picks up where it left off
   • Safe shutdown: a stop signal lets the current step finish, then saves and exits
   • Trade journal, kill switch (--kill), fail-safe defaults
+  • Exchange: Kraken (default) or Bitvavo, whose lower fees suit small accounts
+    (CRYPTO_EXCHANGE in .env; see exchanges.py)
 """
-import base64
-import binascii
 import csv
 import logging
 from logging.handlers import RotatingFileHandler
@@ -28,13 +28,13 @@ import os
 import time
 from datetime import datetime, timezone
 
-import krakenex
 import pandas as pd
 from dotenv import load_dotenv
 
+import exchanges
 import ops
 import rules
-from scanner import _indicators, score_candidate, quote_currency, is_quote_pair, QUOTE_CODES
+from scanner import _indicators, score_candidate, quote_currency
 
 load_dotenv()
 logging.basicConfig(
@@ -44,46 +44,30 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
-api = krakenex.API()
-api.key    = (os.getenv("KRAKEN_API_KEY") or "").strip()
-api.secret = (os.getenv("KRAKEN_SECRET_KEY") or "").strip()
-
+# The exchange: Kraken (default) or Bitvavo, set by CRYPTO_EXCHANGE in .env
+EX           = exchanges.get()
+EXCHANGE     = EX.name
 QUOTE        = quote_currency()
 TAKE_PROFIT  = rules.parse_pct(os.getenv("CRYPTO_TAKE_PROFIT_PCT"), rules.TAKE_PROFIT_PCT)
 STOP_LOSS    = rules.parse_pct(os.getenv("CRYPTO_STOP_LOSS_PCT"), rules.STOP_LOSS_PCT)
-# Kraken's fee per side, in percent. Default 0.80 = tier 1 taker since 9 July 2026.
-# Used for paper fills and the fee warning; Kraken charges what it charges either way.
-FEE          = rules.parse_pct(os.getenv("CRYPTO_FEE_PCT"), rules.KRAKEN_FEE_PCT, low=0.0, high=2.0)
-
-
-def check_kraken_keys():
-    """Fail fast with a clear message instead of a cryptic base64 traceback."""
-    if not api.key or not api.secret:
-        raise SystemExit("❌ KRAKEN_API_KEY / KRAKEN_SECRET_KEY missing from .env")
-    try:
-        base64.b64decode(api.secret, validate=True)
-    except (binascii.Error, ValueError):
-        raise SystemExit(
-            "❌ KRAKEN_SECRET_KEY is not a valid Kraken private key.\n"
-            "   It should be ~88 characters, often ending in '=='.\n"
-            "   Common causes: a different exchange's secret pasted here, a character\n"
-            "   missing from the copy, or quotes/spaces around it. Generate a new key on\n"
-            "   Kraken (Settings → API) and paste the 'Private Key' value.")
-
+# The exchange's fee per side, in percent. Defaults: Kraken 0.80 (tier 1 taker since
+# 9 July 2026), Bitvavo 0.25 (entry-tier taker). Used for paper fills and the fee
+# warning; the exchange charges what it charges either way.
+FEE          = rules.parse_pct(os.getenv("CRYPTO_FEE_PCT"), EX.default_fee, low=0.0, high=2.0)
 
 JOURNAL          = "trade_journal.csv"
 STATE_FILE       = "crypto_state.json"
 BOT_NAME         = "crypto"
 SCAN_TOP_N       = 30      # pairs to scan, ranked by 24h volume
-KRAKEN_DELAY     = 1.1     # public API throttle (~1 call/sec limit)
 CANDLE_INTERVAL  = 240     # 4h candles
 SCAN_EVERY_SEC   = 900     # full market rescan every 15 min
 MANAGE_EVERY_SEC = 60      # open positions checked every minute
 FILL_WAIT_SEC    = 30      # live mode: how long to wait for a limit order to fill
 
-PAIR_INFO: dict = {}       # pair -> {"price_dec", "lot_dec", "ordermin", "base"}
+PAIR_INFO: dict = EX.info  # pair -> rounding rules and base asset, loaded from the exchange
 
 DEFAULT_STATE = {
+    "exchange": None,         # which exchange the positions are on
     "positions": {},          # pair -> {"qty": float, "entry": float, "base": str}
     "last_trade": {},         # pair -> ISO time of the last entry (per-pair cooldown)
     "trades_today": 0,
@@ -117,72 +101,55 @@ def save_state(state: dict) -> None:
         log.error(f"Could not save {STATE_FILE}: {e}")
 
 
+def exchange_mismatch(state: dict) -> str | None:
+    """Open positions saved on one exchange can't be managed on another."""
+    saved = state.get("exchange")
+    if state.get("positions") and saved and saved != EXCHANGE:
+        return (f"{STATE_FILE} holds open positions on {saved}, but CRYPTO_EXCHANGE is {EXCHANGE}. "
+                f"Switch back to {saved} until they're closed (or sell them there), then change exchange.")
+    return None
+
+
 # ── Market data ─────────────────────────────────────────────
 def load_pair_info() -> list[str]:
     """Rounding rules and base asset for every tradeable pair in QUOTE."""
-    pairs_resp = api.query_public("AssetPairs")
-    pairs = []
-    for k, v in pairs_resp["result"].items():
-        if is_quote_pair(v, QUOTE) and ".d" not in k:
-            pairs.append(k)
-            PAIR_INFO[k] = {"price_dec": int(v.get("pair_decimals", 2)),
-                            "lot_dec": int(v.get("lot_decimals", 8)),
-                            "ordermin": float(v.get("ordermin", 0) or 0),
-                            "base": v.get("base", "")}
-    return pairs
+    return EX.markets(QUOTE)
 
 
 def top_pairs_with_liquidity() -> list[dict]:
     """Top pairs by 24h volume (in QUOTE) that ALSO pass the liquidity filter."""
     pairs = load_pair_info()
-
-    tick = api.query_public("Ticker", {"pair": ",".join(pairs[:200])})
-    rows = []
-    for pair, t in tick["result"].items():
-        price = float(t["c"][0])
-        vol   = float(t["v"][1]) * price
-        bid, ask = float(t["b"][0]), float(t["a"][0])
-        if rules.liquidity_ok(vol, bid, ask):
-            rows.append({"pair": pair, "price": price, "vol": vol, "bid": bid, "ask": ask})
+    rows = [r for r in EX.tickers(pairs) if rules.liquidity_ok(r["vol"], r["bid"], r["ask"])]
     rows.sort(key=lambda r: r["vol"], reverse=True)
     kept = rows[:SCAN_TOP_N]
-    log.info(f"Liquidity filter: {len(kept)} tradeable {QUOTE} pairs "
+    log.info(f"Liquidity filter: {len(kept)} tradeable {QUOTE} pairs on {EXCHANGE} "
              f"(min {rules.MIN_24H_VOLUME_USD/1e6:.0f}M {QUOTE} volume, max {rules.MAX_SPREAD_PCT*100:.1f}% spread)")
     return kept
 
 
 def get_candles(pair: str) -> pd.DataFrame:
-    ohlc = api.query_public("OHLC", {"pair": pair, "interval": CANDLE_INTERVAL})
-    raw = list(ohlc["result"].values())[0]
-    df = pd.DataFrame(raw, columns=["time", "open", "high", "low", "close", "vwap", "volume", "count"])
-    df[["close", "volume"]] = df[["close", "volume"]].astype(float)
-    return _indicators(df)
+    return _indicators(EX.candles(pair, CANDLE_INTERVAL))
 
 
 def get_price(pair: str) -> float:
-    t = api.query_public("Ticker", {"pair": pair})
-    tk = list(t["result"].values())[0]
-    return (float(tk["b"][0]) + float(tk["a"][0])) / 2
+    bid, ask = EX.book(pair)
+    return (bid + ask) / 2
 
 
 # ── Paper mode ──────────────────────────────────────────────
-# Kraken has no paper-trading account, so PAPER=true simulates fills locally:
-# real public market data, real signals, real journal — but no orders sent
-# and no API keys needed.
+# Neither exchange has a paper-trading account, so PAPER=true simulates fills
+# locally: real public market data, real signals, real journal — but no orders
+# sent and no API keys needed.
 PAPER       = os.getenv("CRYPTO_PAPER", os.getenv("PAPER", "true")).lower() == "true"
-PAPER_FEE   = FEE                                      # Kraken tier 1 taker unless CRYPTO_FEE_PCT says otherwise
+PAPER_FEE   = FEE
 paper_cash  = float(os.getenv("PAPER_START_EQUITY", "10000"))
 
 
 def cash_balance() -> float:
-    """Free cash in the quote currency (EUR or USD)."""
+    """Cash in the quote currency (EUR or USD)."""
     if PAPER:
         return paper_cash
-    result = api.query_private("Balance")
-    if result["error"]:
-        raise RuntimeError(f"Balance error: {result['error']}")
-    balances = result["result"]
-    return sum(float(balances.get(code, 0)) for code in QUOTE_CODES[QUOTE])
+    return EX.quote_balance(QUOTE)
 
 
 # ── Orders ──────────────────────────────────────────────────
@@ -190,11 +157,10 @@ def place_order(pair: str, side: str, qty: float, price: float) -> tuple[float, 
     """Place a limit order. Returns (filled_qty, avg_price).
     Live mode waits up to FILL_WAIT_SEC for the fill, then cancels whatever
     hasn't filled — so the bot never assumes a position it doesn't have."""
-    info = PAIR_INFO.get(pair, {"price_dec": 2, "lot_dec": 8, "ordermin": 0})
-    qty = rules.round_down(qty, info["lot_dec"])
-    price = round(price, info["price_dec"])
-    if qty <= 0 or qty < info["ordermin"]:
-        log.info(f"{pair}: {qty} is below Kraken's minimum order size — skipped")
+    qty = EX.round_qty(pair, qty)
+    price = EX.round_price(pair, price)
+    if EX.too_small(pair, qty, price):
+        log.info(f"{pair}: {qty} (≈{qty * price:,.2f} {QUOTE}) is below {EXCHANGE}'s minimum order — skipped")
         return 0.0, 0.0
 
     if PAPER:
@@ -205,48 +171,34 @@ def place_order(pair: str, side: str, qty: float, price: float) -> tuple[float, 
                  f"| simulated cash {paper_cash:,.2f} {QUOTE}")
         return qty, price
 
-    result = api.query_private("AddOrder", {
-        "pair": pair, "type": side, "ordertype": "limit",
-        "price": str(price), "volume": str(qty),
-    })
-    if result["error"]:
-        raise RuntimeError(f"{side} order failed for {pair}: {result['error']}")
-    txid = result["result"]["txid"][0]
-    log.info(f"{'📈' if side == 'buy' else '📉'} {side.upper()} {pair}: {qty} @ {price} {QUOTE} | {txid}")
+    order_id = EX.limit_order(pair, side, qty, price)
+    log.info(f"{'📈' if side == 'buy' else '📉'} {side.upper()} {pair}: {qty} @ {price} {QUOTE} | {order_id}")
 
     deadline = time.time() + FILL_WAIT_SEC
-    order = {}
+    order = {"done": False, "filled": 0.0, "avg": 0.0}
     while time.time() < deadline:
         time.sleep(3)
-        q = api.query_private("QueryOrders", {"txid": txid})
-        order = q.get("result", {}).get(txid, {})
-        if order.get("status") == "closed":
+        order = EX.get_order(pair, order_id)
+        if order["done"]:
             break
-    if order.get("status") != "closed":
-        api.query_private("CancelOrder", {"txid": txid})
+    if not order["done"]:
+        EX.cancel(pair, order_id)
         time.sleep(2)
-        q = api.query_private("QueryOrders", {"txid": txid})
-        order = q.get("result", {}).get(txid, order)
-    filled = float(order.get("vol_exec", 0) or 0)
-    avg = float(order.get("price", 0) or 0) or price
+        order = EX.get_order(pair, order_id)
+    filled, avg = order["filled"], order["avg"] or price
     if filled < qty:
         log.warning(f"{pair}: only {filled} of {qty} filled; the rest was cancelled")
     return filled, avg
 
 
 def market_sell(pair: str, qty: float) -> str | None:
-    """Live only: sell at market (used by --kill). Returns Kraken's order id."""
-    info = PAIR_INFO.get(pair, {"lot_dec": 8})
-    qty = rules.round_down(qty, info["lot_dec"])
+    """Live only: sell at market (used by --kill). Returns the exchange's order id."""
+    qty = EX.round_qty(pair, qty)
     if qty <= 0:
         return None
-    result = api.query_private("AddOrder", {"pair": pair, "type": "sell",
-                                            "ordertype": "market", "volume": str(qty)})
-    if result["error"]:
-        raise RuntimeError(f"market sell failed for {pair}: {result['error']}")
-    txid = result["result"]["txid"][0]
-    log.warning(f"📉 MARKET SELL {pair}: {qty} | {txid}")
-    return txid
+    order_id = EX.market_sell(pair, qty)
+    log.warning(f"📉 MARKET SELL {pair}: {qty} | {order_id}")
+    return order_id
 
 
 # ── Main loop ───────────────────────────────────────────────
@@ -255,12 +207,13 @@ def run(stopper: ops.Stopper | None = None):
     stopper = stopper or ops.Stopper().install()
     ops.start_watchdog(BOT_NAME, ops.watchdog_seconds())
     if PAPER:
-        log.info(f"📄 PAPER MODE — simulated fills, start equity {paper_cash:,.0f} {QUOTE}. No orders reach Kraken.")
+        log.info(f"📄 PAPER MODE — simulated fills, start equity {paper_cash:,.0f} {QUOTE}. "
+                 f"No orders reach {EXCHANGE}.")
     else:
-        check_kraken_keys()
-        log.warning("⚠️  LIVE MODE — real orders will be placed on Kraken.")
+        EX.check_keys()
+        log.warning(f"⚠️  LIVE MODE — real orders will be placed on {EXCHANGE}.")
     log.info("=" * 62)
-    log.info(f"Multi-pair Crypto Bot — {QUOTE} pairs, scanner-driven, same discipline")
+    log.info(f"Multi-pair Crypto Bot — {EXCHANGE}, {QUOTE} pairs, scanner-driven, same discipline")
     log.info(f"Rules: TP +{TAKE_PROFIT*100:g}% | SL -{STOP_LOSS*100:g}% | 10% pos | "
              f"max {rules.MAX_OPEN_CRYPTO} open | {rules.MAX_TRADES_PER_DAY} trades/day | 5/5 signals ONLY")
     log.info(f"Fees assumed: {FEE*100:.2f}% each way (CRYPTO_FEE_PCT)")
@@ -270,6 +223,10 @@ def run(stopper: ops.Stopper | None = None):
     log.info("=" * 62)
 
     state = load_state()
+    mismatch = exchange_mismatch(state)
+    if mismatch:
+        raise SystemExit(f"❌ {mismatch}")
+    state["exchange"] = EXCHANGE
     positions = state["positions"]          # pair -> {"qty", "entry", "base"}
     last_trade = state["last_trade"]        # pair -> ISO time
     if PAPER and state["paper_cash"] is not None:
@@ -327,7 +284,7 @@ def run(stopper: ops.Stopper | None = None):
                     if pos["qty"] <= 0:
                         del positions[pair]
                     persist()
-                time.sleep(KRAKEN_DELAY)
+                time.sleep(EX.call_delay)
 
             # ── Scan for entries (every 15 min) ─────────────
             if time.time() - last_scan >= SCAN_EVERY_SEC and new_entries_allowed and not stopper.stopping:
@@ -352,7 +309,7 @@ def run(stopper: ops.Stopper | None = None):
 
                         df = get_candles(pair)
                         score, ready, cond = score_candidate(df)
-                        time.sleep(KRAKEN_DELAY)
+                        time.sleep(EX.call_delay)
                         if not ready:            # 5/5 ONLY. 4/5 = no trade.
                             continue
 
@@ -403,12 +360,13 @@ def kill_switch():
     """Cancel every open order, then sell the positions the bot saved."""
     if PAPER:
         raise SystemExit("PAPER mode: nothing to kill — no real orders exist.")
-    check_kraken_keys()
-    log.warning("🔴 KILL SWITCH — cancelling open orders and selling the bot's positions")
-    open_orders = api.query_private("OpenOrders")
-    for txid in open_orders.get("result", {}).get("open", {}):
-        api.query_private("CancelOrder", {"txid": txid})
+    EX.check_keys()
     state = load_state()
+    mismatch = exchange_mismatch(state)
+    if mismatch:
+        raise SystemExit(f"❌ {mismatch}")
+    log.warning(f"🔴 KILL SWITCH — cancelling open orders on {EXCHANGE} and selling the bot's positions")
+    EX.cancel_all()
     if state["positions"]:
         load_pair_info()
     for pair, pos in list(state["positions"].items()):
@@ -418,10 +376,10 @@ def kill_switch():
                          "side": "SELL", "qty": pos["qty"], "price": "", "reason": "Kill switch"})
                 del state["positions"][pair]
         except Exception as e:
-            log.error(f"{pair}: {e} — sell it on Kraken yourself")
-        time.sleep(KRAKEN_DELAY)
+            log.error(f"{pair}: {e} — sell it on {EXCHANGE} yourself")
+        time.sleep(EX.call_delay)
     save_state(state)
-    log.warning("Done. Check your balances on Kraken.")
+    log.warning(f"Done. Check your balances on {EXCHANGE}.")
 
 
 if __name__ == "__main__":

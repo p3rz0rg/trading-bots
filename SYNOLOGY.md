@@ -82,7 +82,7 @@ After a few minutes every bot should show `Up … (healthy)`. Run the tests once
 ```bash
 sudo docker compose run --rm --no-deps reconcile python -m pytest /app/test_bots.py -q
 ```
-It should end with `101 passed`. You can now close the SSH window; the bots keep running.
+It should end with `119 passed`. You can now close the SSH window; the bots keep running.
 
 If `sudo: docker: command not found` appears, use the full path: `sudo /usr/local/bin/docker compose up -d --build`.
 

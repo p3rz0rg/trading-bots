@@ -1,12 +1,14 @@
-# Trading Bots — Multi-Pair Crypto (Kraken) + EU ETFs (Interactive Brokers)
+# Trading Bots — Multi-Pair Crypto (Kraken or Bitvavo) + EU ETFs (Interactive Brokers)
 
 Two rule-based trading bots with a market scanner, backtesting engine, a daily broker check, unit tests, a React dashboard, and a Docker setup for running them 24/7 on Linux, a Mac or a Synology NAS.
 
-The main setup is for investors **in the EU/EEA**: EUR accounts, EU-compliant (UCITS) ETFs, and brokers that accept EU residents — Kraken for crypto and Interactive Brokers for ETFs.
+The main setup is for investors **in the EU/EEA**: EUR accounts, EU-compliant (UCITS) ETFs, and brokers that accept EU residents — Kraken or Bitvavo for crypto and Interactive Brokers for ETFs.
+
+**Small account?** The crypto bot can also run on **Bitvavo**, whose fees are about a third of Kraken's, so a winning trade still makes money with €50. See [Crypto bot: Bitvavo, for small accounts](#crypto-bot-bitvavo-for-small-accounts), and the [fee calculator](docs/FEES.md) for the numbers.
 
 **Outside the EU?** The ETF bot also comes in an Alpaca version that trades US-listed ETFs. See [Outside the EU: Alpaca version](#outside-the-eu-alpaca-version) at the end.
 
-> **Read [What fees do to the 1% target](#what-fees-do-to-the-1-target) before trading crypto live.** Since 9 July 2026, Kraken's lowest fee tier costs more than the default +1% take profit earns, so with the default settings every "winning" crypto trade loses money.
+> **Read [What fees do to the 1% target](#what-fees-do-to-the-1-target) before trading crypto live.** Since 9 July 2026, Kraken's lowest fee tier costs more than the default +1% take profit earns, so with the default settings every "winning" crypto trade on Kraken loses money. On Bitvavo it doesn't.
 
 > **Not financial advice.** Backtests are simulations. Paper trade for at least 90 days before using real money, and never trade money you can't afford to lose.
 
@@ -20,22 +22,23 @@ The main setup is for investors **in the EU/EEA**: EUR accounts, EU-compliant (U
 5. [Paper vs live mode](#paper-vs-live-mode)
 6. [ETF bot: setting up Interactive Brokers](#etf-bot-setting-up-interactive-brokers)
 7. [Crypto bot: Kraken keys](#crypto-bot-kraken-keys)
-8. [Your .env file](#your-env-file)
-9. [Installation on Linux](#installation-on-linux)
-10. [Installation on Mac](#installation-on-mac)
-11. [Running 24/7: Docker and Synology NAS](#running-247-docker-and-synology-nas)
-12. [Daily broker check](#daily-broker-check)
-13. [Running the dashboard](#running-the-dashboard)
-14. [Putting it on GitHub](#putting-it-on-github)
-15. [Costs](#costs)
-16. [What fees do to the 1% target](#what-fees-do-to-the-1-target)
-17. [How much money you need](#how-much-money-you-need)
-18. [Market scanner](#market-scanner)
-19. [Troubleshooting](#troubleshooting)
-20. [Known limitations](#known-limitations)
-21. [Best practices](#best-practices)
-22. [Outside the EU: Alpaca version](#outside-the-eu-alpaca-version)
-23. [Changelog](#changelog)
+8. [Crypto bot: Bitvavo, for small accounts](#crypto-bot-bitvavo-for-small-accounts)
+9. [Your .env file](#your-env-file)
+10. [Installation on Linux](#installation-on-linux)
+11. [Installation on Mac](#installation-on-mac)
+12. [Running 24/7: Docker and Synology NAS](#running-247-docker-and-synology-nas)
+13. [Daily broker check](#daily-broker-check)
+14. [Running the dashboard](#running-the-dashboard)
+15. [Putting it on GitHub](#putting-it-on-github)
+16. [Costs](#costs)
+17. [What fees do to the 1% target](#what-fees-do-to-the-1-target)
+18. [How much money you need](#how-much-money-you-need)
+19. [Market scanner](#market-scanner)
+20. [Troubleshooting](#troubleshooting)
+21. [Known limitations](#known-limitations)
+22. [Best practices](#best-practices)
+23. [Outside the EU: Alpaca version](#outside-the-eu-alpaca-version)
+24. [Changelog](#changelog)
 
 ---
 
@@ -43,11 +46,11 @@ The main setup is for investors **in the EU/EEA**: EUR accounts, EU-compliant (U
 
 1. **`rules.py`** is the single source of truth. Every risk rule is a pure, tested function. Both bots import it, and neither can bypass it.
 2. **`scanner.py`** scores symbols 0–5 against the entry conditions. It's a standalone tool and also the engine inside the crypto bot.
-3. **`crypto_bot.py`** trades on Kraken. Every 15 minutes it takes the top 30 **EUR** pairs by volume, drops any that fail the liquidity filter, and enters only 5/5 scores, with at most 3 positions open across all pairs.
+3. **`crypto_bot.py`** trades on Kraken or Bitvavo (`exchanges.py` holds the connection to each). Every 15 minutes it takes the top 30 **EUR** pairs by volume, drops any that fail the liquidity filter, and enters only 5/5 scores, with at most 3 positions open across all pairs.
 4. **`etf_bot.py`** trades six EU (UCITS) ETFs on Xetra in EUR through **Interactive Brokers**. Every entry goes in as a bracket order, so the take profit and stop loss sit at the broker from the start.
 5. **`etf_logic.py`** holds the ETF bot's pure helpers (ETF list, market hours, price rounding, saved state), so they can be tested without a broker.
 6. **`backtest.py`** tests the strategy on historical data, including fees and slippage.
-7. **`reconcile.py`** is the daily broker check: it compares what the bots saved with what Kraken and IBKR actually report, and never trades.
+7. **`reconcile.py`** is the daily broker check: it compares what the bots saved with what Kraken or Bitvavo and IBKR actually report, and never trades.
 8. **`ops.py`** keeps the bots healthy when they run unattended: safe shutdown, heartbeat, freeze watchdog, saved state and optional phone alerts. **`healthcheck.py`** reads the heartbeat for Docker.
 9. **`dashboard.jsx`** shows everything in the browser. **`trade_journal.csv`** records every trade from both bots.
 
@@ -97,7 +100,8 @@ trading-bots/
 ├── RUNBOOK.md        # Short day-to-day operating guide
 ├── requirements.txt  # Python libraries
 ├── rules.py          # All risk rules (pure logic, fully tested)
-├── crypto_bot.py     # Multi-pair Kraken bot, scanner-driven
+├── crypto_bot.py     # Multi-pair crypto bot (Kraken or Bitvavo), scanner-driven
+├── exchanges.py      # Connections to Kraken and Bitvavo: prices, orders, rounding rules
 ├── etf_bot.py        # Interactive Brokers ETF bot (UCITS ETFs on Xetra)
 ├── etf_logic.py      # ETF bot helpers: ETF list, market hours, rounding, saved state
 ├── etf_bot_alpaca.py # Alpaca ETF bot (US-listed ETFs) for users outside the EU
@@ -106,13 +110,16 @@ trading-bots/
 ├── reconcile.py      # Daily broker check: bots' saved state vs. Kraken / IBKR (read-only)
 ├── ops.py            # Safe shutdown, heartbeat, freeze watchdog, state files, alerts
 ├── healthcheck.py    # Heartbeat check used by Docker
-├── test_bots.py      # 101 unit tests
+├── test_bots.py      # 119 unit tests
 ├── dashboard.jsx     # React dashboard
 ├── Dockerfile        # One image for all bots
 ├── docker-compose.yml# Bots, IB Gateway and the broker check as containers
 ├── .dockerignore     # Keeps .env and data out of the image
 ├── DOCKER.md         # Guide: Docker on Linux and Mac
-└── SYNOLOGY.md       # Guide: Synology NAS
+├── SYNOLOGY.md       # Guide: Synology NAS
+└── docs/
+    ├── fee-calculator.xlsx  # Spreadsheet: what one trade earns after fees, by exchange and account size
+    └── FEES.md              # How the calculator works, formula by formula
 ```
 
 Files created while running (never commit these): `.env`, `trade_journal.csv`, `crypto_state.json`, `etf_state.json`, `etf_alpaca_state.json`, `reconcile_report.txt`, `heartbeat_*`, `*.log`, `*.out`, `venv/`, and with Docker the `data/` folder that holds all of them.
@@ -188,6 +195,32 @@ Only needed for live mode.
 
 ---
 
+## Crypto bot: Bitvavo, for small accounts
+
+Bitvavo is a Dutch crypto exchange with a MiCA licence from the Dutch regulator (AFM), so it serves Slovakia and the rest of the EU. It trades against the euro, and SEPA deposits are free. Its entry-tier fees on EUR markets are **0.15% maker / 0.25% taker**, against Kraken's 0.40% / 0.80%.
+
+Why that matters for a small account: both exchanges charge a percentage, so the account size doesn't change the maths, but the fee level does. With the default +1% / −0.5%:
+
+| | Kraken | Bitvavo |
+|---|---|---|
+| A "winning" trade, after fees | loses money | keeps about 0.5% of the trade |
+| Win rate needed to break even | impossible | ≈ 67% (≈ 53% with maker fees) |
+
+The bot's rules are the same on both. Only the connection changes.
+
+**Use Bitvavo:**
+1. Create and verify an account at bitvavo.com.
+2. **Paper first:** set `CRYPTO_EXCHANGE=bitvavo` in `.env` and keep `PAPER=true`. Paper mode uses Bitvavo's public prices and needs no key.
+3. For live mode, create a key: Bitvavo → **Settings → API** → create an API key. Give it **View** (read-only) and **Trade digital assets** only. **Never tick Withdraw digital assets.** Copy the key and the secret right away.
+4. In `.env`: `BITVAVO_API_KEY`, `BITVAVO_API_SECRET`, and `BITVAVO_OPERATOR_ID`. Bitvavo requires an operator ID on every order, a number that identifies the bot within your account. Any whole number works; the default is `1001`. Keep it the same once you've started.
+5. Leave `CRYPTO_FEE_PCT` unset: it then defaults to Bitvavo's 0.25%. Set it to `0.15` to see the maker case in paper mode.
+
+**Switching exchange with positions open:** the bot refuses to start if `crypto_state.json` holds open positions on the other exchange, because it can't sell coins that are on Kraken through Bitvavo. Let them close (or sell them by hand), then switch.
+
+Bitvavo's minimum order is about €5 in its EUR markets, so with €50 and the 10% rule, each trade sits right at the minimum. Some trades will be skipped as too small.
+
+---
+
 ## Your .env file
 ```bash
 cp .env.example .env
@@ -215,7 +248,9 @@ ETF_STOP_LOSS_PCT=0.5
 - `QUOTE_CURRENCY`: `EUR` (default) or `USD` — which Kraken pairs the crypto bot trades.
 - `IB_PORT`: `4002` for IB Gateway paper, `4001` for live (TWS uses `7497` / `7496`).
 - `IB_CLIENT_ID`: any number; change it only if another program already uses 11. The broker check connects as this number + 50, so it never clashes with the bot.
-- `CRYPTO_FEE_PCT`: Kraken's fee per side, in percent (default `0.80`). Used for paper fills and the startup fee warning.
+- `CRYPTO_EXCHANGE`: `kraken` (default) or `bitvavo`. See [Crypto bot: Bitvavo](#crypto-bot-bitvavo-for-small-accounts).
+- `CRYPTO_FEE_PCT`: the exchange's fee per side, in percent. Leave it out for the default: `0.80` on Kraken, `0.25` on Bitvavo. Used for paper fills and the startup fee warning.
+- `BITVAVO_API_KEY`, `BITVAVO_API_SECRET`, `BITVAVO_OPERATOR_ID`: only for Bitvavo in live mode.
 - `NOTIFY_URL`, `RECONCILE_AT`: phone alerts and the time of the daily broker check, see [Daily broker check](#daily-broker-check).
 - The **Docker** settings (`COMPOSE_PROFILES`, `PUID`, `TWS_USERID`, …) are explained in [DOCKER.md](DOCKER.md#set-up-the-project). Without Docker you can leave them as they are.
 - `*_TAKE_PROFIT_PCT` / `*_STOP_LOSS_PCT`: in percent. Values outside 0.1–10 are ignored and the defaults (1 and 0.5) are used. Read [What fees do to the 1% target](#what-fees-do-to-the-1-target) before changing them, and change one thing at a time.
@@ -259,7 +294,7 @@ In every new terminal, run `cd ~/trading-bots && source venv/bin/activate` first
 ```bash
 python3 test_bots.py
 ```
-It must end with `Ran 101 tests ... OK`.
+It must end with `Ran 119 tests ... OK`.
 ```bash
 python3 backtest.py --demo
 python3 scanner.py --market crypto
@@ -383,7 +418,7 @@ Run these **one at a time**:
 ```bash
 python3 test_bots.py
 ```
-It must end with `Ran 101 tests ... OK`.
+It must end with `Ran 119 tests ... OK`.
 ```bash
 python3 backtest.py --demo
 python3 scanner.py --market crypto
@@ -475,7 +510,7 @@ It prints a short report, appends it to `reconcile_report.txt`, and exits with c
 
 | Level | Meaning |
 |---|---|
-| ❌ ERROR | Kraken shows less of a coin than the crypto bot thinks it holds; or an ETF position has no stop loss at IBKR; or more shares are for sale than are held, or sell orders exist with no shares (either could open a short position if filled). |
+| ❌ ERROR | Kraken or Bitvavo shows less of a coin than the crypto bot thinks it holds; or an ETF position has no stop loss at IBKR; or more shares are for sale than are held, or sell orders exist with no shares (either could open a short position if filled). |
 | ⚠️ WARN | An ETF position has no take profit at IBKR, or a broker couldn't be reached. |
 | ℹ️ INFO | Coins or ETFs you hold yourself, which the bots leave alone; paper mode. |
 | ✅ OK | Matches. |
@@ -559,7 +594,9 @@ Revoke the Kraken (and, if you use it, Alpaca) keys immediately and create new o
 
 **Kraken:** market data and paper mode are free. Fees only on filled orders. Since **9 July 2026**, the lowest Kraken Pro tier is **0.40% maker / 0.80% taker**. "Maker" means your order waits in the order book; "taker" means it fills straight away against someone else's order. Fees drop with more than $2,500 of trading in 30 days (0.30% / 0.60%), and again from $10,000 of trading or $20,000 held on Kraken (0.22% / 0.38%). Check the current table at kraken.com/features/fee-schedule.
 
-The crypto bot buys at the ask price, which fills straight away (taker). Its sells are limit orders at the mid price, which may wait (maker) or fill straight away. `CRYPTO_FEE_PCT` (default 0.80) sets the fee it assumes for paper fills and the fee warning.
+**Bitvavo:** market data and paper mode are free, SEPA deposits are free. Entry tier on EUR markets: **0.15% maker / 0.25% taker**, lower from €100,000 of trading in 30 days. Check bitvavo.com/en/fees.
+
+The crypto bot buys at the ask price, which fills straight away (taker). Its sells are limit orders at the mid price, which may wait (maker) or fill straight away. `CRYPTO_FEE_PCT` (default 0.80 on Kraken, 0.25 on Bitvavo) sets the fee it assumes for paper fills and the fee warning.
 
 **Interactive Brokers (Tiered pricing, Xetra):** 0.05% of the order value with a **€1.25 minimum per order**, plus small exchange and clearing fees (about €0.15). For a €1,000 order that's about **€1.40 per side**. No monthly account fee.
 
@@ -576,8 +613,12 @@ One €1,000 trade (10% of a €10,000 account), with the default +1% take profi
 | **ETF on IBKR** (≈€1.40 each way) | ≈ +€7.20 | ≈ −€7.80 | ≈ 52% |
 | **Crypto, Kraken maker** (0.40%) | ≈ +€2.00 | ≈ −€13.00 | ≈ 87% |
 | **Crypto, Kraken taker** (0.80%) | ≈ **−€6.10** | ≈ −€21.00 | **impossible** |
+| **Crypto, Bitvavo maker** (0.15%) | ≈ +€7.00 | ≈ −€8.00 | ≈ 53% |
+| **Crypto, Bitvavo taker** (0.25%) | ≈ +€5.00 | ≈ −€10.00 | ≈ 67% |
 
-**At Kraken's current lowest tier, the crypto bot's default settings can't make money.** Paying the taker fee on the way in and out costs 1.6%, which is more than the 1% target, so even a "win" loses money. With maker fees it needs 87% winners, which a short-term strategy won't reach. On startup the bot prints a `💸` warning when this is the case. Keep the crypto bot in paper mode until the numbers work, for example:
+Want to try other settings, fees or account sizes? The spreadsheet [`docs/fee-calculator.xlsx`](docs/fee-calculator.xlsx) does these sums for you, and [`docs/FEES.md`](docs/FEES.md) explains every formula in it.
+
+**At Kraken's current lowest tier, the crypto bot's default settings can't make money.** On Bitvavo they can, if about two thirds of trades win. Paying the taker fee on the way in and out costs 1.6%, which is more than the 1% target, so even a "win" loses money. With maker fees it needs 87% winners, which a short-term strategy won't reach. On startup the bot prints a `💸` warning when this is the case. Keep the crypto bot in paper mode until the numbers work, for example:
 
 | Crypto settings | Fee each way | Win rate needed |
 |---|---|---|
@@ -616,6 +657,8 @@ So about **€10,000** is where the ETF bot's costs stop dominating; below about
 
 **Kraken (crypto bot):** Kraken's smallest order is a few euros (it depends on the coin, for example 0.0001 BTC), so the bot can technically trade from around €100. But Kraken's fees are a percentage, so a bigger account doesn't fix them; only a lower fee tier or different settings do (see the table above). With the current defaults, **don't fund Kraken for this bot yet**.
 
+**Bitvavo (crypto bot, for small accounts):** fees are a percentage too, but low enough that a winning trade keeps money at any size. With €50 each trade is about €5, right at Bitvavo's minimum, and a win earns a few cents: it's for learning how the bot behaves with real orders, not for income. Paper trade on Bitvavo first (`CRYPTO_EXCHANGE=bitvavo`, `PAPER=true`, `PAPER_START_EQUITY=50`).
+
 ---
 
 ## Market scanner
@@ -625,7 +668,7 @@ Scores a wider universe than the bots' watchlists, 0–5 by how many entry condi
 python3 scanner.py --market crypto
 python3 scanner.py --market stocks
 ```
-`crypto` scans the top 30 Kraken pairs in your `QUOTE_CURRENCY`. `stocks` scans 13 EU (UCITS) ETFs on Xetra, including MSCI World, Emerging Markets, All-World, STOXX 600 and DAX funds, using free Yahoo data. Neither needs keys.
+`crypto` scans the top 30 pairs in your `QUOTE_CURRENCY` on `CRYPTO_EXCHANGE` (Kraken by default); add `--exchange bitvavo` to scan Bitvavo instead. `stocks` scans 13 EU (UCITS) ETFs on Xetra, including MSCI World, Emerging Markets, All-World, STOXX 600 and DAX funds, using free Yahoo data. Neither needs keys.
 
 🟢 READY means all 5 conditions are met. 🟡 n/5 is watchlist only — **never trade partial signals.** The scanner on its own never places trades.
 
@@ -647,6 +690,11 @@ python3 scanner.py --market stocks
 | `scanner.py: error: unrecognized arguments: # no keys needed` | Same cause as above. |
 | `Invalid base64-encoded string` | The Kraken secret is wrong. Use the Kraken **Private Key** in `KRAKEN_SECRET_KEY`, with no quotes or spaces. |
 | `KRAKEN_API_KEY / KRAKEN_SECRET_KEY missing` | You're in live mode without Kraken keys. Add them, or set `PAPER=true`. |
+| `BITVAVO_API_KEY / BITVAVO_API_SECRET missing` | Live mode on Bitvavo without a key. Add it, or set `PAPER=true`. |
+| A Bitvavo error that mentions `operatorId` | Set `BITVAVO_OPERATOR_ID` in `.env` to a whole number, with no quotes. |
+| `Bitvavo error 105` or HTTP 429 | Too many requests: Bitvavo blocks the key for a minute. The bot carries on after that. If it keeps happening, check nothing else uses the same key. |
+| A Bitvavo error about the API key, signature or permissions | Usually a wrong key or secret, or a key without Trade permission. Create a new key with View + Trade. Also check the computer's clock is right: signed requests are only valid for 10 seconds. |
+| `holds open positions on kraken, but CRYPTO_EXCHANGE is bitvavo` | You switched exchange with positions open. Switch back until they're closed. |
 | `NotOpenSSLWarning ... LibreSSL` | Your venv uses Apple's old Python 3.9. Rebuild it with Homebrew Python (Mac step 5). |
 | `ModuleNotFoundError` | The venv isn't active (`source venv/bin/activate`), or you didn't run `pip install -r requirements.txt` after updating. |
 | `command not found: brew` | Run Homebrew's PATH commands from Mac step 1, then open a new Terminal. |
@@ -661,6 +709,7 @@ python3 scanner.py --market stocks
 ## Known limitations
 
 - **Crypto exits live in the bot, not at Kraken.** The crypto bot saves its open positions in `crypto_state.json` and picks them up after a restart, but while it's off, nothing watches their take profit and stop. Keep downtime short (Docker restarts it by itself). The ETF bot's exits are held at IBKR, so they work even while it's off.
+- **The Bitvavo connection is new.** It's built from Bitvavo's API documentation and tested against a simulated Bitvavo (signatures are checked against Bitvavo's own example), but not yet against a live Bitvavo account. Run it in paper mode first, then live with a few euros, and watch the first orders in Bitvavo's app.
 - **A crash right after a fill** could leave a coin on Kraken that the bot didn't save. The daily broker check spots it (as "Kraken shows more than the bot holds").
 - **Yahoo Finance prices are unofficial and about 15 minutes delayed.** That's fine for a strategy built on daily bars, but it's not a guaranteed feed. Switch to `ETF_DATA_SOURCE=ibkr` if it becomes unreliable.
 - **Xetra holidays aren't modelled.** On those days the ETF bot may place entries that simply don't fill and expire at the close.
@@ -740,6 +789,13 @@ The Alpaca version is tested against a simulated Alpaca account in `test_bots.py
 ---
 
 ## Changelog
+
+**v4.3**
+- **Bitvavo as a second crypto exchange**, for small accounts: 0.15% maker / 0.25% taker against Kraken's 0.40% / 0.80%. Set `CRYPTO_EXCHANGE=bitvavo`. Kraken stays the default, and the bot's rules are the same on both. The connection lives in `exchanges.py`, which the crypto bot, the scanner and the broker check all use.
+- The crypto bot remembers which exchange its positions are on and refuses to start on the other one while positions are open.
+- `CRYPTO_FEE_PCT` now defaults to the chosen exchange's fee (0.80% Kraken, 0.25% Bitvavo).
+- `scanner.py --market crypto --exchange bitvavo`.
+- **Fee calculator** in `docs/`: a spreadsheet of what one trade earns after fees, by exchange and account size, with `FEES.md` explaining every formula. 119 tests.
 
 **v4.2**
 - **Docker setup** for running 24/7 on Linux, a Mac or a Synology NAS: one image, a container per bot, IB Gateway in its own container, `restart: unless-stopped`, health checks, and all files in `./data`. Guides: [DOCKER.md](DOCKER.md) and [SYNOLOGY.md](SYNOLOGY.md).
