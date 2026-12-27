@@ -4,7 +4,7 @@ backtest.py — Historical simulation with FEES and SLIPPAGE.
 Most retail backtests lie by ignoring costs. This one doesn't.
 
 Usage:
-  python3 backtest.py --csv sol_4h.csv --fee 0.0016 --slippage 0.0005
+  python3 backtest.py --csv sol_4h.csv --fee 0.008 --slippage 0.0005
   python3 backtest.py --demo          # synthetic data demo (no CSV needed)
 
 CSV format: time,open,high,low,close,volume  (Kraken/Alpaca exports work)
@@ -34,10 +34,11 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def run_backtest(df: pd.DataFrame, start_equity: float = 10_000,
-                 fee: float = 0.0016, slippage: float = 0.0005) -> dict:
+                 fee: float = 0.008, slippage: float = 0.0005) -> dict:
     """
     Simulates the SOL strategy candle-by-candle with realistic costs.
-    fee: per-side (0.0016 = Kraken maker). slippage: per-side price impact.
+    fee: per-side (0.008 = Kraken tier 1 taker, 0.004 = maker; 0.0014 = IBKR €1,000 order).
+    slippage: per-side price impact.
     """
     equity, position, entry = start_equity, 0.0, 0.0
     last_trade_idx = -999
@@ -121,7 +122,7 @@ def make_demo_data(n: int = 2000, seed: int = 42) -> pd.DataFrame:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv")
-    ap.add_argument("--fee", type=float, default=0.0016)
+    ap.add_argument("--fee", type=float, default=0.008)
     ap.add_argument("--slippage", type=float, default=0.0005)
     ap.add_argument("--demo", action="store_true")
     args = ap.parse_args()

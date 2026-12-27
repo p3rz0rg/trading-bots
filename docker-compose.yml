@@ -1,0 +1,113 @@
+# Trading bots in Docker: Linux, Mac (Docker Desktop) or a Synology NAS.
+# Guides: DOCKER.md (Linux/Mac) and SYNOLOGY.md.
+#
+#   crypto-bot   Kraken crypto bot                       profile: crypto
+#   ib-gateway   Interactive Brokers' IB Gateway (login)  profile: etf
+#   etf-bot      IBKR ETF bot, talks to ib-gateway         profile: etf
+#   reconcile    daily broker check (always on, read-only)
+#
+# Choose which bots run with COMPOSE_PROFILES in .env, e.g.
+#   COMPOSE_PROFILES=crypto        only the crypto bot
+#   COMPOSE_PROFILES=crypto,etf    both
+#
+# Everything the bots write lands in ./data. Create it before the first start:
+#   mkdir -p data
+#
+# Only ONE copy of each bot may run at a time, on one machine. Two copies on the
+# same Kraken key or IBKR account would place every trade twice. Stop the bots on
+# your laptop before starting them on a server or NAS.
+
+name: trading-bots
+
+x-bot: &bot
+  build: .
+  image: trading-bots:local
+  init: true
+  env_file: .env
+  # Runs as your user, so the files in ./data stay yours. Set PUID/PGID in .env
+  # (run `id -u` and `id -g`); 1000 is the usual first user on Linux.
+  user: "${PUID:-1000}:${PGID:-1000}"
+  volumes:
+    - ./data:/app/data
+  restart: unless-stopped
+  # On `docker compose stop` the bot gets a stop signal, finishes the step it is on
+  # (an order is never cut off half-way), saves its state and exits.
+  stop_grace_period: 60s
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  crypto-bot:
+    <<: *bot
+    container_name: crypto-bot
+    profiles: ["crypto"]
+    command: ["python", "/app/crypto_bot.py"]
+    environment:
+      # Exit (and get restarted) if the loop is stuck for 20 minutes.
+      WATCHDOG_SEC: "1200"
+    healthcheck:
+      test: ["CMD", "python", "/app/healthcheck.py", "crypto", "--max-age", "600"]
+      interval: 60s
+      timeout: 10s
+      start_period: 120s
+      retries: 3
+
+  ib-gateway:
+    # Community image (github.com/gnzsnz/ib-gateway-docker): IB Gateway + IBC,
+    # which logs in for you and restarts it daily.
+    image: ghcr.io/gnzsnz/ib-gateway:stable
+    container_name: ib-gateway
+    profiles: ["etf"]
+    restart: unless-stopped
+    environment:
+      TWS_USERID: ${TWS_USERID:-}
+      TWS_PASSWORD: ${TWS_PASSWORD:-}
+      TRADING_MODE: ${TRADING_MODE:-paper}
+      READ_ONLY_API: "no"
+      TWOFA_TIMEOUT_ACTION: restart
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+      AUTO_RESTART_TIME: ${IB_AUTO_RESTART_TIME:-11:45 PM}
+      TIME_ZONE: ${IB_TIME_ZONE:-Europe/Bratislava}
+      VNC_SERVER_PASSWORD: ${VNC_SERVER_PASSWORD:-}
+    # No ports are published: only the bots on this Docker network can reach the
+    # Gateway. Anyone who can reach its API port can trade your account.
+    # To watch the Gateway's screen while setting up, set VNC_SERVER_PASSWORD
+    # and uncomment the line below, then connect a VNC viewer to <machine>:5900.
+    # ports:
+    #   - "127.0.0.1:5900:5900"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  etf-bot:
+    <<: *bot
+    container_name: etf-bot
+    profiles: ["etf"]
+    command: ["python", "/app/etf_bot.py"]
+    depends_on: [ib-gateway]
+    environment:
+      IB_HOST: ib-gateway
+      # Inside this network the Gateway listens on 4004 (paper) and 4003 (live).
+      IB_PORT: ${IB_DOCKER_PORT:-4004}
+      WATCHDOG_SEC: "1200"
+    healthcheck:
+      test: ["CMD", "python", "/app/healthcheck.py", "etf", "--max-age", "900"]
+      interval: 60s
+      timeout: 10s
+      start_period: 180s
+      retries: 3
+
+  reconcile:
+    <<: *bot
+    container_name: reconcile
+    command: ["python", "/app/reconcile.py", "--loop"]
+    environment:
+      IB_HOST: ib-gateway
+      IB_PORT: ${IB_DOCKER_PORT:-4004}
+    healthcheck:
+      test: ["CMD", "python", "/app/healthcheck.py", "reconcile", "--max-age", "300"]
+      interval: 120s
+      timeout: 10s
+      start_period: 60s
+      retries: 3

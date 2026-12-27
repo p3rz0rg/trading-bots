@@ -9,3 +9,9 @@ __pycache__/
 node_modules/
 etf_alpaca_state.json
 etf_alpaca_state.json.tmp
+crypto_state.json
+crypto_state.json.tmp
+*.log.*
+heartbeat_*
+reconcile_report.txt
+data/
