@@ -134,3 +134,31 @@ def liquidity_ok(volume_24h_usd: float, bid: float, ask: float) -> bool:
 def crypto_slots_available(open_positions: int) -> bool:
     """Global position cap across all crypto pairs."""
     return open_positions < MAX_OPEN_CRYPTO
+
+
+# ── Fees vs. targets ────────────────────────────────────────
+KRAKEN_FEE_PCT = 0.008   # Kraken Pro tier 1 taker fee since 9 July 2026 (maker 0.40%)
+
+
+def breakeven_win_rate(tp: float, sl: float, fee_per_side: float) -> float | None:
+    """Share of trades that must win for a strategy to break even after fees,
+    with fees as a fraction of the order paid on entry and exit.
+    None means a winning trade still loses money: no win rate is enough."""
+    win = tp - 2 * fee_per_side
+    loss = sl + 2 * fee_per_side
+    if win <= 0:
+        return None
+    return loss / (win + loss)
+
+
+def fee_warning(tp: float, sl: float, fee_per_side: float) -> str | None:
+    """A plain-language warning when fees eat most or all of the take profit."""
+    be = breakeven_win_rate(tp, sl, fee_per_side)
+    if be is None:
+        return (f"Fees ({fee_per_side*100:.2f}% each way, {2*fee_per_side*100:.2f}% round trip) "
+                f"are larger than the +{tp*100:g}% take profit: every 'winning' trade loses money. "
+                "Raise the take profit or use a cheaper fee tier before trading live.")
+    if be > 0.70:
+        return (f"After fees you'd need to win {be*100:.0f}% of trades just to break even "
+                f"(+{tp*100:g}% target, -{sl*100:g}% stop, {fee_per_side*100:.2f}% fee each way).")
+    return None

@@ -22,12 +22,15 @@ What's different from the Alpaca version:
   • The bot only manages positions it opened itself. ETFs you hold yourself in
     the same account are left alone, and the bot won't trade those tickers.
   • Pattern Day Trader guard removed: IBKR Ireland (EU) accounts aren't subject to it.
+  • Safe shutdown: a stop signal (docker stop, Ctrl+C) lets the current step finish,
+    then saves the state and disconnects. Exits already at IBKR keep working.
 
 Needs IB Gateway (or TWS) running and logged in. See README → "ETF bot: Interactive Brokers".
 Run:   python3 etf_bot.py          Emergency:  python3 etf_bot.py --kill
 """
 import csv
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import sys
 import time
@@ -37,13 +40,14 @@ import pandas as pd
 from dotenv import load_dotenv
 
 import etf_logic as L
+import ops
 import rules
 
 load_dotenv()
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
-    handlers=[logging.FileHandler("etf_bot.log"), logging.StreamHandler()],
+    handlers=[RotatingFileHandler("etf_bot.log", maxBytes=5_000_000, backupCount=3), logging.StreamHandler()],
 )
 log = logging.getLogger("etf_bot")
 
@@ -60,6 +64,7 @@ COOLDOWN_DAYS = 2
 
 JOURNAL       = "trade_journal.csv"
 STATE_FILE    = "etf_state.json"
+BOT_NAME      = "etf"
 LOOP_SEC      = 60        # how often fills and positions are checked
 SCAN_SEC      = 900       # how often entries are looked for (daily bars, no need to rush)
 VIX_SEC       = 600       # how often the fear gauge is refreshed
@@ -323,7 +328,10 @@ def kill_switch():
 
 
 # ── Main loop ───────────────────────────────────────────────
-def run():
+def run(stopper: ops.Stopper | None = None):
+    stopper = stopper or ops.Stopper().install()
+    ops.start_watchdog(BOT_NAME, ops.watchdog_seconds())
+    beat = lambda: ops.beat(BOT_NAME)   # noqa: E731
     log.info("=" * 64)
     log.info(f"ETF Bot (IBKR) | {'📄 PAPER' if PAPER else '⚠️  LIVE'} | data: {DATA_SOURCE}")
     log.info(f"Rules: TP +{TAKE_PROFIT*100:g}% | SL -{STOP_LOSS*100:g}% | 10% per position | "
@@ -339,7 +347,8 @@ def run():
     warned_foreign = set()
 
     try:
-        while True:
+        while not stopper.stopping:
+            beat()
             try:
                 # ── Connection (reconnects after a Gateway restart) ──
                 if ib is None or not ib.isConnected():
@@ -373,7 +382,7 @@ def run():
                 L.save_state(STATE_FILE, state)
 
                 if not L.is_xetra_open(now_utc()):
-                    ib.sleep(300)
+                    stopper.wait(300, sleeper=ib.sleep, beat=beat)
                     continue
 
                 # ── Safety net: each bot position must have a resting sell order ──
@@ -435,6 +444,8 @@ def run():
                     pending = {s for s, ts in orders.items() if any(t.order.action == "BUY" for t in ts)}
                     n_open = len(set(positions) | (pending & set(L.UNIVERSE)))
                     for sym, contract in contracts.items():
+                        if stopper.stopping:
+                            break        # no new entries while shutting down
                         if sym in positions or sym in pending or sym in foreign:
                             continue
                         if n_open >= MAX_OPEN:
@@ -465,20 +476,22 @@ def run():
                         state["entries_today"] += 1
                         L.save_state(STATE_FILE, state)
 
-                ib.sleep(LOOP_SEC)
+                stopper.wait(LOOP_SEC, sleeper=ib.sleep, beat=beat)
 
             except (SystemExit, KeyboardInterrupt):
                 raise
             except ConnectionError as e:
                 log.error(f"🔌 {e} Retrying in 60 s.")
                 ib = None
-                time.sleep(60)
+                stopper.wait(60, beat=beat)
             except Exception as e:
                 log.error(f"💥 {e}", exc_info=True)
                 if ib is not None and not ib.isConnected():
                     log.warning("Lost the connection to IB Gateway. Reconnecting in 60 s.")
                     ib = None
-                time.sleep(60)
+                stopper.wait(60, beat=beat)
+        log.info(f"🛑 Stopped safely ({stopper.reason or 'requested'}). "
+                 "Take profits and stops already at IBKR stay active.")
     except KeyboardInterrupt:
         log.info("Stopped by you (Ctrl+C). Take profits and stops already at IBKR stay active.")
     finally:

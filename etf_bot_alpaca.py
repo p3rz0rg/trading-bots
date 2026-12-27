@@ -23,6 +23,7 @@ Run:   python3 etf_bot_alpaca.py          Emergency:  python3 etf_bot_alpaca.py 
 """
 import csv
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import sys
 import time
@@ -32,13 +33,14 @@ import pandas as pd
 from dotenv import load_dotenv
 
 import etf_logic as L
+import ops
 import rules
 
 load_dotenv()
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
-    handlers=[logging.FileHandler("etf_bot_alpaca.log"), logging.StreamHandler()],
+    handlers=[RotatingFileHandler("etf_bot_alpaca.log", maxBytes=5_000_000, backupCount=3), logging.StreamHandler()],
 )
 log = logging.getLogger("etf_bot_alpaca")
 
@@ -57,6 +59,7 @@ TICK          = 0.01      # US stocks and ETFs above $1 trade in whole cents
 
 JOURNAL       = "trade_journal.csv"
 STATE_FILE    = "etf_alpaca_state.json"
+BOT_NAME      = "etf_alpaca"
 LOOP_SEC      = 60
 SCAN_SEC      = 900
 VIX_SEC       = 600
@@ -270,7 +273,10 @@ def kill_switch():
 
 
 # ── Main loop ───────────────────────────────────────────────
-def run():
+def run(stopper: ops.Stopper | None = None):
+    stopper = stopper or ops.Stopper().install()
+    ops.start_watchdog(BOT_NAME, ops.watchdog_seconds())
+    beat = lambda: ops.beat(BOT_NAME)   # noqa: E731
     log.info("=" * 64)
     log.info(f"ETF Bot (Alpaca, US ETFs) | {'📄 PAPER' if PAPER else '⚠️  LIVE'}")
     log.info(f"Rules: TP +{TAKE_PROFIT*100:g}% | SL -{STOP_LOSS*100:g}% | 10% per position | "
@@ -284,7 +290,8 @@ def run():
     warned_foreign = set()
 
     try:
-        while True:
+        while not stopper.stopping:
+            beat()
             try:
                 if client is None:
                     client = connect()
@@ -311,7 +318,7 @@ def run():
                 L.save_state(STATE_FILE, state)
 
                 if not client.get_clock().is_open:
-                    time.sleep(300)
+                    stopper.wait(300, beat=beat)
                     continue
 
                 # Safety net: every bot position gets a take profit + stop at Alpaca
@@ -366,6 +373,8 @@ def run():
                         pending = {s for s, os_ in orders.items() if has_buy(os_)}
                         n_open = len(set(positions) | (pending & set(UNIVERSE)))
                         for sym in UNIVERSE:
+                            if stopper.stopping:
+                                break    # no new entries while shutting down
                             if sym in positions or sym in pending or sym in foreign:
                                 continue
                             if n_open >= MAX_OPEN or not rules.daily_cap_ok(state["entries_today"]):
@@ -391,14 +400,16 @@ def run():
                             state["entries_today"] += 1
                             L.save_state(STATE_FILE, state)
 
-                time.sleep(LOOP_SEC)
+                stopper.wait(LOOP_SEC, beat=beat)
 
             except (SystemExit, KeyboardInterrupt):
                 raise
             except Exception as e:
                 log.error(f"💥 {e}", exc_info=True)
                 client = None      # reconnect on the next pass
-                time.sleep(60)
+                stopper.wait(60, beat=beat)
+        log.info(f"🛑 Stopped safely ({stopper.reason or 'requested'}). "
+                 "Take profits and stops already at Alpaca stay active.")
     except KeyboardInterrupt:
         log.info("Stopped by you (Ctrl+C). Take profits and stops already at Alpaca stay active.")
     finally:

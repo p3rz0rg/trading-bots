@@ -347,7 +347,9 @@ function ArchitectureTab() {
     ["crypto_bot.py","Kraken. Every 15 min: top 30 EUR pairs → liquidity filter → 5/5 entries only → max 3 open positions."],
     ["etf_bot.py","Interactive Brokers. 6 EU (UCITS) ETFs on Xetra in EUR, bracket orders held at the broker, VIX filter, kill switch (--kill)."],
     ["backtest.py","Historical validation with FEES and SLIPPAGE modeled — the honest kind."],
-    ["test_bots.py","81 unit tests. Run before every deploy: python3 test_bots.py"],
+    ["reconcile.py","Daily broker check: the bots' saved state vs. Kraken and IBKR. Read-only, alerts by phone."],
+    ["ops.py","Safe shutdown, heartbeat, freeze watchdog, saved state. Lets the bots run 24/7 in Docker or on a NAS."],
+    ["test_bots.py","101 unit tests. Run before every deploy: python3 test_bots.py"],
     ["trade_journal.csv","Every fill from both bots. Weekly review + tax records. Git-ignored (private)."],
   ];
   return (
@@ -385,8 +387,8 @@ every 15m:  scan for entries — but ONLY if:
       </div>
 
       <div style={{ background:"#0D2818", border:"1px solid #1A4D2A", borderRadius:12, padding:14 }}>
-        <div style={{ color:"#4ADE80", fontWeight:700, fontSize:12, marginBottom:8 }}>🧪 81 tests — key coverage</div>
-        {["TP triggers at exactly 1% · position ≤ 10% always","cooldowns + daily caps block correctly","circuit breaker trips at -2%, not before","scanner: uptrend scores high, downtrend never READY","liquidity: 5M floor, 0.2% spread ceiling, crossed quotes rejected","IBKR: bracket exits, your own holdings left alone","global cap: no 4th position, ever"].map((t,i)=>(
+        <div style={{ color:"#4ADE80", fontWeight:700, fontSize:12, marginBottom:8 }}>🧪 101 tests — key coverage</div>
+        {["TP triggers at exactly 1% · position ≤ 10% always","cooldowns + daily caps block correctly","circuit breaker trips at -2%, not before","scanner: uptrend scores high, downtrend never READY","liquidity: 5M floor, 0.2% spread ceiling, crossed quotes rejected","IBKR: bracket exits, your own holdings left alone","global cap: no 4th position, ever","restart keeps crypto positions · stop signal never cuts an order","broker check catches missing stops and phantom coins"].map((t,i)=>(
           <div key={i} style={{ color:"#6EE7B7", fontSize:11, paddingLeft:8, marginBottom:3, fontFamily:"monospace" }}>✓ {t}</div>
         ))}
       </div>

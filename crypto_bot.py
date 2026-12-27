@@ -14,12 +14,16 @@ crypto_bot.py — Multi-pair crypto bot for Kraken
   • Rule 3: 24h cooldown per pair + max 2 trades/day globally
   • Rule 4: -2% daily loss circuit breaker
   • Live mode checks every order actually filled before counting it
+  • Open positions, cooldowns and the day's counters are saved in crypto_state.json,
+    so a restart (Docker, a reboot, Ctrl+C) picks up where it left off
+  • Safe shutdown: a stop signal lets the current step finish, then saves and exits
   • Trade journal, kill switch (--kill), fail-safe defaults
 """
 import base64
 import binascii
 import csv
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import time
 from datetime import datetime, timezone
@@ -28,6 +32,7 @@ import krakenex
 import pandas as pd
 from dotenv import load_dotenv
 
+import ops
 import rules
 from scanner import _indicators, score_candidate, quote_currency, is_quote_pair, QUOTE_CODES
 
@@ -35,7 +40,7 @@ load_dotenv()
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
-    handlers=[logging.FileHandler("crypto_bot.log"), logging.StreamHandler()],
+    handlers=[RotatingFileHandler("crypto_bot.log", maxBytes=5_000_000, backupCount=3), logging.StreamHandler()],
 )
 log = logging.getLogger(__name__)
 
@@ -46,6 +51,9 @@ api.secret = (os.getenv("KRAKEN_SECRET_KEY") or "").strip()
 QUOTE        = quote_currency()
 TAKE_PROFIT  = rules.parse_pct(os.getenv("CRYPTO_TAKE_PROFIT_PCT"), rules.TAKE_PROFIT_PCT)
 STOP_LOSS    = rules.parse_pct(os.getenv("CRYPTO_STOP_LOSS_PCT"), rules.STOP_LOSS_PCT)
+# Kraken's fee per side, in percent. Default 0.80 = tier 1 taker since 9 July 2026.
+# Used for paper fills and the fee warning; Kraken charges what it charges either way.
+FEE          = rules.parse_pct(os.getenv("CRYPTO_FEE_PCT"), rules.KRAKEN_FEE_PCT, low=0.0, high=2.0)
 
 
 def check_kraken_keys():
@@ -64,6 +72,8 @@ def check_kraken_keys():
 
 
 JOURNAL          = "trade_journal.csv"
+STATE_FILE       = "crypto_state.json"
+BOT_NAME         = "crypto"
 SCAN_TOP_N       = 30      # pairs to scan, ranked by 24h volume
 KRAKEN_DELAY     = 1.1     # public API throttle (~1 call/sec limit)
 CANDLE_INTERVAL  = 240     # 4h candles
@@ -71,7 +81,16 @@ SCAN_EVERY_SEC   = 900     # full market rescan every 15 min
 MANAGE_EVERY_SEC = 60      # open positions checked every minute
 FILL_WAIT_SEC    = 30      # live mode: how long to wait for a limit order to fill
 
-PAIR_INFO: dict = {}       # pair -> {"price_dec": int, "lot_dec": int, "ordermin": float}
+PAIR_INFO: dict = {}       # pair -> {"price_dec", "lot_dec", "ordermin", "base"}
+
+DEFAULT_STATE = {
+    "positions": {},          # pair -> {"qty": float, "entry": float, "base": str}
+    "last_trade": {},         # pair -> ISO time of the last entry (per-pair cooldown)
+    "trades_today": 0,
+    "day": None,              # ISO date the counters belong to (UTC)
+    "day_start_equity": None,
+    "paper_cash": None,       # paper mode only
+}
 
 
 def utcnow() -> datetime:
@@ -87,9 +106,20 @@ def journal(row: dict):
         w.writerow(row)
 
 
+def load_state() -> dict:
+    return ops.load_json(STATE_FILE, DEFAULT_STATE)
+
+
+def save_state(state: dict) -> None:
+    try:
+        ops.save_json(STATE_FILE, state)
+    except OSError as e:
+        log.error(f"Could not save {STATE_FILE}: {e}")
+
+
 # ── Market data ─────────────────────────────────────────────
-def top_pairs_with_liquidity() -> list[dict]:
-    """Top pairs by 24h volume (in QUOTE) that ALSO pass the liquidity filter."""
+def load_pair_info() -> list[str]:
+    """Rounding rules and base asset for every tradeable pair in QUOTE."""
     pairs_resp = api.query_public("AssetPairs")
     pairs = []
     for k, v in pairs_resp["result"].items():
@@ -97,7 +127,14 @@ def top_pairs_with_liquidity() -> list[dict]:
             pairs.append(k)
             PAIR_INFO[k] = {"price_dec": int(v.get("pair_decimals", 2)),
                             "lot_dec": int(v.get("lot_decimals", 8)),
-                            "ordermin": float(v.get("ordermin", 0) or 0)}
+                            "ordermin": float(v.get("ordermin", 0) or 0),
+                            "base": v.get("base", "")}
+    return pairs
+
+
+def top_pairs_with_liquidity() -> list[dict]:
+    """Top pairs by 24h volume (in QUOTE) that ALSO pass the liquidity filter."""
+    pairs = load_pair_info()
 
     tick = api.query_public("Ticker", {"pair": ",".join(pairs[:200])})
     rows = []
@@ -133,7 +170,7 @@ def get_price(pair: str) -> float:
 # real public market data, real signals, real journal — but no orders sent
 # and no API keys needed.
 PAPER       = os.getenv("CRYPTO_PAPER", os.getenv("PAPER", "true")).lower() == "true"
-PAPER_FEE   = 0.0026                                   # assume taker fee (conservative)
+PAPER_FEE   = FEE                                      # Kraken tier 1 taker unless CRYPTO_FEE_PCT says otherwise
 paper_cash  = float(os.getenv("PAPER_START_EQUITY", "10000"))
 
 
@@ -197,8 +234,26 @@ def place_order(pair: str, side: str, qty: float, price: float) -> tuple[float, 
     return filled, avg
 
 
+def market_sell(pair: str, qty: float) -> str | None:
+    """Live only: sell at market (used by --kill). Returns Kraken's order id."""
+    info = PAIR_INFO.get(pair, {"lot_dec": 8})
+    qty = rules.round_down(qty, info["lot_dec"])
+    if qty <= 0:
+        return None
+    result = api.query_private("AddOrder", {"pair": pair, "type": "sell",
+                                            "ordertype": "market", "volume": str(qty)})
+    if result["error"]:
+        raise RuntimeError(f"market sell failed for {pair}: {result['error']}")
+    txid = result["result"]["txid"][0]
+    log.warning(f"📉 MARKET SELL {pair}: {qty} | {txid}")
+    return txid
+
+
 # ── Main loop ───────────────────────────────────────────────
-def run():
+def run(stopper: ops.Stopper | None = None):
+    global paper_cash
+    stopper = stopper or ops.Stopper().install()
+    ops.start_watchdog(BOT_NAME, ops.watchdog_seconds())
     if PAPER:
         log.info(f"📄 PAPER MODE — simulated fills, start equity {paper_cash:,.0f} {QUOTE}. No orders reach Kraken.")
     else:
@@ -208,28 +263,45 @@ def run():
     log.info(f"Multi-pair Crypto Bot — {QUOTE} pairs, scanner-driven, same discipline")
     log.info(f"Rules: TP +{TAKE_PROFIT*100:g}% | SL -{STOP_LOSS*100:g}% | 10% pos | "
              f"max {rules.MAX_OPEN_CRYPTO} open | {rules.MAX_TRADES_PER_DAY} trades/day | 5/5 signals ONLY")
+    log.info(f"Fees assumed: {FEE*100:.2f}% each way (CRYPTO_FEE_PCT)")
+    warning = rules.fee_warning(TAKE_PROFIT, STOP_LOSS, FEE)
+    if warning:
+        log.warning(f"💸 {warning}")
     log.info("=" * 62)
 
-    positions      = {}   # pair -> {"qty": float, "entry": float}
-    last_trade     = {}   # pair -> datetime (per-pair cooldown)
-    trades_today   = 0
-    day            = utcnow().date()
-    day_start_eq   = None
-    last_scan      = 0.0
+    state = load_state()
+    positions = state["positions"]          # pair -> {"qty", "entry", "base"}
+    last_trade = state["last_trade"]        # pair -> ISO time
+    if PAPER and state["paper_cash"] is not None:
+        paper_cash = float(state["paper_cash"])
+    if positions:
+        log.info(f"♻️  Restored {len(positions)} open position(s) from {STATE_FILE}: "
+                 + ", ".join(f"{p} {v['qty']} @ {v['entry']}" for p, v in positions.items()))
+        load_pair_info()                    # rounding rules for selling them
+    last_scan = 0.0
 
-    while True:
+    def persist():
+        if PAPER:
+            state["paper_cash"] = paper_cash
+        save_state(state)
+
+    while not stopper.stopping:
+        ops.beat(BOT_NAME)
         try:
             # ── Daily reset ─────────────────────────────────
-            if utcnow().date() != day:
-                day = utcnow().date()
-                trades_today = 0
-                day_start_eq = None
+            today = utcnow().date().isoformat()
+            if state["day"] != today:
+                state["day"] = today
+                state["trades_today"] = 0
+                state["day_start_equity"] = None
                 log.info("🔄 New day: trade counter reset, circuit breaker re-armed.")
 
             # Mark-to-market equity = cash + open positions
             equity = cash_balance() + sum(p["qty"] * get_price(pair) for pair, p in positions.items())
-            if day_start_eq is None:
-                day_start_eq = equity
+            if state["day_start_equity"] is None:
+                state["day_start_equity"] = equity
+                persist()
+            day_start_eq = state["day_start_equity"]
 
             # ── Rule 4: circuit breaker ─────────────────────
             new_entries_allowed = not rules.circuit_breaker_tripped(day_start_eq, equity)
@@ -254,23 +326,27 @@ def run():
                         pos["qty"] = rules.round_down(pos["qty"] - filled, 8)
                     if pos["qty"] <= 0:
                         del positions[pair]
+                    persist()
                 time.sleep(KRAKEN_DELAY)
 
             # ── Scan for entries (every 15 min) ─────────────
-            if time.time() - last_scan >= SCAN_EVERY_SEC and new_entries_allowed:
+            if time.time() - last_scan >= SCAN_EVERY_SEC and new_entries_allowed and not stopper.stopping:
                 last_scan = time.time()
 
                 if not rules.crypto_slots_available(len(positions)):
                     log.info(f"⏸  Global cap: {len(positions)}/{rules.MAX_OPEN_CRYPTO} positions open. Not scanning.")
-                elif not rules.daily_cap_ok(trades_today):
-                    log.info(f"⏸  Rule 3: {trades_today}/{rules.MAX_TRADES_PER_DAY} trades today. Done for the day.")
+                elif not rules.daily_cap_ok(state["trades_today"]):
+                    log.info(f"⏸  Rule 3: {state['trades_today']}/{rules.MAX_TRADES_PER_DAY} trades today. Done for the day.")
                 else:
                     found = False
                     for c in top_pairs_with_liquidity():
+                        if stopper.stopping:
+                            break                # don't start a new entry while shutting down
+                        ops.beat(BOT_NAME)
                         pair = c["pair"]
                         if pair in positions:
                             continue
-                        lt = last_trade.get(pair, datetime(2000, 1, 1, tzinfo=timezone.utc))
+                        lt = parse_time(last_trade.get(pair))
                         if not rules.cooldown_clear(lt, utcnow()):
                             continue
 
@@ -287,48 +363,70 @@ def run():
                             continue
 
                         found = True
-                        positions[pair]  = {"qty": filled, "entry": avg}
-                        last_trade[pair] = utcnow()
-                        trades_today    += 1
+                        positions[pair]  = {"qty": filled, "entry": avg,
+                                            "base": PAIR_INFO.get(pair, {}).get("base", "")}
+                        last_trade[pair] = utcnow().isoformat()
+                        state["trades_today"] += 1
+                        persist()        # saved right after the fill, before anything else
                         journal({"time": utcnow().isoformat(timespec="seconds"), "symbol": pair,
                                  "side": "BUY", "qty": filled, "price": avg, "reason": "Scanner 5/5 entry"})
                         log.info(f"📊 {pair}: {filled} @ {avg} | TP {avg*(1+TAKE_PROFIT):.6g} | "
                                  f"SL {avg*(1-STOP_LOSS):.6g} | slots {len(positions)}/{rules.MAX_OPEN_CRYPTO}")
 
                         if not rules.crypto_slots_available(len(positions)) \
-                           or not rules.daily_cap_ok(trades_today):
+                           or not rules.daily_cap_ok(state["trades_today"]):
                             break
                     if not found and not positions:
                         log.info("⏳ Scan complete — no 5/5 setups. Patience is a position.")
 
-        except KeyboardInterrupt:
-            log.info("Stopped by you (Ctrl+C).")
-            if positions and not PAPER:
-                log.warning(f"Open positions are NOT protected while the bot is off: {list(positions)}")
-            break
         except Exception as e:
             log.error(f"💥 {e}", exc_info=True)
 
+        persist()
+        stopper.wait(MANAGE_EVERY_SEC, beat=lambda: ops.beat(BOT_NAME))
+
+    persist()
+    log.info(f"🛑 Stopped safely ({stopper.reason or 'requested'}). State saved to {STATE_FILE}.")
+    if positions and not PAPER:
+        log.warning(f"While the bot is off, nothing watches the take profit / stop for: {list(positions)}. "
+                    "Start it again soon; it will pick these up from the saved state.")
+
+
+def parse_time(iso: str | None) -> datetime:
+    if not iso:
+        return datetime(2000, 1, 1, tzinfo=timezone.utc)
+    t = datetime.fromisoformat(iso)
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def kill_switch():
+    """Cancel every open order, then sell the positions the bot saved."""
+    if PAPER:
+        raise SystemExit("PAPER mode: nothing to kill — no real orders exist.")
+    check_kraken_keys()
+    log.warning("🔴 KILL SWITCH — cancelling open orders and selling the bot's positions")
+    open_orders = api.query_private("OpenOrders")
+    for txid in open_orders.get("result", {}).get("open", {}):
+        api.query_private("CancelOrder", {"txid": txid})
+    state = load_state()
+    if state["positions"]:
+        load_pair_info()
+    for pair, pos in list(state["positions"].items()):
         try:
-            time.sleep(MANAGE_EVERY_SEC)
-        except KeyboardInterrupt:
-            log.info("Stopped by you (Ctrl+C).")
-            if positions and not PAPER:
-                log.warning(f"Open positions are NOT protected while the bot is off: {list(positions)}")
-            break
+            if market_sell(pair, pos["qty"]):
+                journal({"time": utcnow().isoformat(timespec="seconds"), "symbol": pair,
+                         "side": "SELL", "qty": pos["qty"], "price": "", "reason": "Kill switch"})
+                del state["positions"][pair]
+        except Exception as e:
+            log.error(f"{pair}: {e} — sell it on Kraken yourself")
+        time.sleep(KRAKEN_DELAY)
+    save_state(state)
+    log.warning("Done. Check your balances on Kraken.")
 
 
 if __name__ == "__main__":
     import sys
     if "--kill" in sys.argv:
-        # Positions are tracked in memory, so a cold --kill can only cancel
-        # open orders; sell remaining coins on Kraken yourself.
-        if PAPER:
-            raise SystemExit("PAPER mode: nothing to kill — no real orders exist.")
-        check_kraken_keys()
-        log.warning("Cold kill: cancelling open orders. Review balances on Kraken manually.")
-        open_orders = api.query_private("OpenOrders")
-        for txid in open_orders.get("result", {}).get("open", {}):
-            api.query_private("CancelOrder", {"txid": txid})
+        kill_switch()
     else:
         run()

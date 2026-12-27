@@ -1,10 +1,12 @@
 # Trading Bots — Multi-Pair Crypto (Kraken) + EU ETFs (Interactive Brokers)
 
-Two rule-based trading bots with a market scanner, backtesting engine, unit tests and a React dashboard.
+Two rule-based trading bots with a market scanner, backtesting engine, a daily broker check, unit tests, a React dashboard, and a Docker setup for running them 24/7 on Linux, a Mac or a Synology NAS.
 
 The main setup is for investors **in the EU/EEA**: EUR accounts, EU-compliant (UCITS) ETFs, and brokers that accept EU residents — Kraken for crypto and Interactive Brokers for ETFs.
 
 **Outside the EU?** The ETF bot also comes in an Alpaca version that trades US-listed ETFs. See [Outside the EU: Alpaca version](#outside-the-eu-alpaca-version) at the end.
+
+> **Read [What fees do to the 1% target](#what-fees-do-to-the-1-target) before trading crypto live.** Since 9 July 2026, Kraken's lowest fee tier costs more than the default +1% take profit earns, so with the default settings every "winning" crypto trade loses money.
 
 > **Not financial advice.** Backtests are simulations. Paper trade for at least 90 days before using real money, and never trade money you can't afford to lose.
 
@@ -21,16 +23,19 @@ The main setup is for investors **in the EU/EEA**: EUR accounts, EU-compliant (U
 8. [Your .env file](#your-env-file)
 9. [Installation on Linux](#installation-on-linux)
 10. [Installation on Mac](#installation-on-mac)
-11. [Running the dashboard](#running-the-dashboard)
-12. [Putting it on GitHub](#putting-it-on-github)
-13. [Costs](#costs)
-14. [What fees do to the 1% target](#what-fees-do-to-the-1-target)
-15. [Market scanner](#market-scanner)
-16. [Troubleshooting](#troubleshooting)
-17. [Known limitations](#known-limitations)
-18. [Best practices](#best-practices)
-19. [Outside the EU: Alpaca version](#outside-the-eu-alpaca-version)
-20. [Changelog](#changelog)
+11. [Running 24/7: Docker and Synology NAS](#running-247-docker-and-synology-nas)
+12. [Daily broker check](#daily-broker-check)
+13. [Running the dashboard](#running-the-dashboard)
+14. [Putting it on GitHub](#putting-it-on-github)
+15. [Costs](#costs)
+16. [What fees do to the 1% target](#what-fees-do-to-the-1-target)
+17. [How much money you need](#how-much-money-you-need)
+18. [Market scanner](#market-scanner)
+19. [Troubleshooting](#troubleshooting)
+20. [Known limitations](#known-limitations)
+21. [Best practices](#best-practices)
+22. [Outside the EU: Alpaca version](#outside-the-eu-alpaca-version)
+23. [Changelog](#changelog)
 
 ---
 
@@ -42,7 +47,9 @@ The main setup is for investors **in the EU/EEA**: EUR accounts, EU-compliant (U
 4. **`etf_bot.py`** trades six EU (UCITS) ETFs on Xetra in EUR through **Interactive Brokers**. Every entry goes in as a bracket order, so the take profit and stop loss sit at the broker from the start.
 5. **`etf_logic.py`** holds the ETF bot's pure helpers (ETF list, market hours, price rounding, saved state), so they can be tested without a broker.
 6. **`backtest.py`** tests the strategy on historical data, including fees and slippage.
-7. **`dashboard.jsx`** shows everything in the browser. **`trade_journal.csv`** records every trade from both bots.
+7. **`reconcile.py`** is the daily broker check: it compares what the bots saved with what Kraken and IBKR actually report, and never trades.
+8. **`ops.py`** keeps the bots healthy when they run unattended: safe shutdown, heartbeat, freeze watchdog, saved state and optional phone alerts. **`healthcheck.py`** reads the heartbeat for Docker.
+9. **`dashboard.jsx`** shows everything in the browser. **`trade_journal.csv`** records every trade from both bots.
 
 ## Why Interactive Brokers instead of Alpaca
 
@@ -96,11 +103,19 @@ trading-bots/
 ├── etf_bot_alpaca.py # Alpaca ETF bot (US-listed ETFs) for users outside the EU
 ├── scanner.py        # Market scanner: top 30 Kraken pairs / 13 EU ETFs
 ├── backtest.py       # Backtesting engine with fees and slippage
-├── test_bots.py      # 81 unit tests
-└── dashboard.jsx     # React dashboard
+├── reconcile.py      # Daily broker check: bots' saved state vs. Kraken / IBKR (read-only)
+├── ops.py            # Safe shutdown, heartbeat, freeze watchdog, state files, alerts
+├── healthcheck.py    # Heartbeat check used by Docker
+├── test_bots.py      # 101 unit tests
+├── dashboard.jsx     # React dashboard
+├── Dockerfile        # One image for all bots
+├── docker-compose.yml# Bots, IB Gateway and the broker check as containers
+├── .dockerignore     # Keeps .env and data out of the image
+├── DOCKER.md         # Guide: Docker on Linux and Mac
+└── SYNOLOGY.md       # Guide: Synology NAS
 ```
 
-Files created while running (never commit these): `.env`, `trade_journal.csv`, `etf_state.json`, `etf_alpaca_state.json`, `*.log`, `*.out`, `venv/`.
+Files created while running (never commit these): `.env`, `trade_journal.csv`, `crypto_state.json`, `etf_state.json`, `etf_alpaca_state.json`, `reconcile_report.txt`, `heartbeat_*`, `*.log`, `*.out`, `venv/`, and with Docker the `data/` folder that holds all of them.
 
 ---
 
@@ -199,7 +214,10 @@ ETF_STOP_LOSS_PCT=0.5
 ```
 - `QUOTE_CURRENCY`: `EUR` (default) or `USD` — which Kraken pairs the crypto bot trades.
 - `IB_PORT`: `4002` for IB Gateway paper, `4001` for live (TWS uses `7497` / `7496`).
-- `IB_CLIENT_ID`: any number; change it only if another program already uses 11.
+- `IB_CLIENT_ID`: any number; change it only if another program already uses 11. The broker check connects as this number + 50, so it never clashes with the bot.
+- `CRYPTO_FEE_PCT`: Kraken's fee per side, in percent (default `0.80`). Used for paper fills and the startup fee warning.
+- `NOTIFY_URL`, `RECONCILE_AT`: phone alerts and the time of the daily broker check, see [Daily broker check](#daily-broker-check).
+- The **Docker** settings (`COMPOSE_PROFILES`, `PUID`, `TWS_USERID`, …) are explained in [DOCKER.md](DOCKER.md#set-up-the-project). Without Docker you can leave them as they are.
 - `*_TAKE_PROFIT_PCT` / `*_STOP_LOSS_PCT`: in percent. Values outside 0.1–10 are ignored and the defaults (1 and 0.5) are used. Read [What fees do to the 1% target](#what-fees-do-to-the-1-target) before changing them, and change one thing at a time.
 - No quotes and no spaces around `=`. Save in nano with Ctrl+X → Y → Enter.
 
@@ -241,7 +259,7 @@ In every new terminal, run `cd ~/trading-bots && source venv/bin/activate` first
 ```bash
 python3 test_bots.py
 ```
-It must end with `Ran 81 tests ... OK`.
+It must end with `Ran 101 tests ... OK`.
 ```bash
 python3 backtest.py --demo
 python3 scanner.py --market crypto
@@ -365,7 +383,7 @@ Run these **one at a time**:
 ```bash
 python3 test_bots.py
 ```
-It must end with `Ran 81 tests ... OK`.
+It must end with `Ran 101 tests ... OK`.
 ```bash
 python3 backtest.py --demo
 python3 scanner.py --market crypto
@@ -422,6 +440,54 @@ tail -f ~/trading-bots/crypto_bot.log
 launchctl unload ~/Library/LaunchAgents/com.cryptobot.plist
 ```
 These start the bot (and auto-start it at login), check it's running, watch the log, and stop it. Repeat with `com.etfbot.plist` and `etf_bot.py` for the ETF bot. After any code or `.env` change, unload and load again.
+
+---
+
+## Running 24/7: Docker and Synology NAS
+
+The bots can run in Docker containers that start by themselves, restart after a crash, a freeze or a power cut, and stop safely without cutting off an order. All their files stay in one `data` folder.
+
+- **Linux or Mac:** [DOCKER.md](DOCKER.md)
+- **Synology NAS:** [SYNOLOGY.md](SYNOLOGY.md)
+
+In short, once Docker is installed:
+```bash
+mkdir -p data
+cp .env.example .env      # then set COMPOSE_PROFILES, PUID/PGID and the rest
+docker compose up -d --build
+docker compose ps         # each bot should show (healthy)
+```
+Run only **one copy** of each bot. If they already run on your laptop, stop them there first.
+
+The plain `python3` setup above and systemd/launchd still work; Docker is optional.
+
+---
+
+## Daily broker check
+
+`reconcile.py` compares what each bot saved with what the broker reports. It only reads; it never places, changes or cancels an order.
+
+```bash
+python3 reconcile.py                 # both bots
+python3 reconcile.py --only crypto   # or --only etf
+```
+It prints a short report, appends it to `reconcile_report.txt`, and exits with code 1 if it found an error.
+
+| Level | Meaning |
+|---|---|
+| ❌ ERROR | Kraken shows less of a coin than the crypto bot thinks it holds; or an ETF position has no stop loss at IBKR; or more shares are for sale than are held, or sell orders exist with no shares (either could open a short position if filled). |
+| ⚠️ WARN | An ETF position has no take profit at IBKR, or a broker couldn't be reached. |
+| ℹ️ INFO | Coins or ETFs you hold yourself, which the bots leave alone; paper mode. |
+| ✅ OK | Matches. |
+
+In paper mode the crypto check has nothing to compare (the trades are simulated), so it just reports that. The ETF check needs IB Gateway running.
+
+**Run it every day.** Docker does this for you (the `reconcile` container, at `RECONCILE_AT`, default 21:00 UTC). Without Docker, add a cron job (`crontab -e`):
+```
+0 21 * * * cd ~/trading-bots && ./venv/bin/python3 reconcile.py >> reconcile.out 2>&1
+```
+
+**Phone alerts (free):** set `NOTIFY_URL` to an [ntfy](https://ntfy.sh) topic and install the ntfy app. Problems from the check, and a bot restarting after a freeze, are sent there. See [DOCKER.md → Phone alerts](DOCKER.md#phone-alerts).
 
 ---
 
@@ -491,7 +557,9 @@ Revoke the Kraken (and, if you use it, Alpaca) keys immediately and create new o
 
 ## Costs
 
-**Kraken:** market data and paper mode are free. Fees only on filled orders: 0.16% maker / 0.26% taker at the lowest volume tier.
+**Kraken:** market data and paper mode are free. Fees only on filled orders. Since **9 July 2026**, the lowest Kraken Pro tier is **0.40% maker / 0.80% taker**. "Maker" means your order waits in the order book; "taker" means it fills straight away against someone else's order. Fees drop with more than $2,500 of trading in 30 days (0.30% / 0.60%), and again from $10,000 of trading or $20,000 held on Kraken (0.22% / 0.38%). Check the current table at kraken.com/features/fee-schedule.
+
+The crypto bot buys at the ask price, which fills straight away (taker). Its sells are limit orders at the mid price, which may wait (maker) or fill straight away. `CRYPTO_FEE_PCT` (default 0.80) sets the fee it assumes for paper fills and the fee warning.
 
 **Interactive Brokers (Tiered pricing, Xetra):** 0.05% of the order value with a **€1.25 minimum per order**, plus small exchange and clearing fees (about €0.15). For a €1,000 order that's about **€1.40 per side**. No monthly account fee.
 
@@ -506,14 +574,47 @@ One €1,000 trade (10% of a €10,000 account), with the default +1% take profi
 | | Win | Loss | Win rate needed to break even |
 |---|---|---|---|
 | **ETF on IBKR** (≈€1.40 each way) | ≈ +€7.20 | ≈ −€7.80 | ≈ 52% |
-| **Crypto, Kraken maker** (0.16%) | ≈ +€6.80 | ≈ −€8.20 | ≈ 55% |
-| **Crypto, Kraken taker** (0.26%) | ≈ +€4.80 | ≈ −€10.20 | ≈ 69% |
+| **Crypto, Kraken maker** (0.40%) | ≈ +€2.00 | ≈ −€13.00 | ≈ 87% |
+| **Crypto, Kraken taker** (0.80%) | ≈ **−€6.10** | ≈ −€21.00 | **impossible** |
+
+**At Kraken's current lowest tier, the crypto bot's default settings can't make money.** Paying the taker fee on the way in and out costs 1.6%, which is more than the 1% target, so even a "win" loses money. With maker fees it needs 87% winners, which a short-term strategy won't reach. On startup the bot prints a `💸` warning when this is the case. Keep the crypto bot in paper mode until the numbers work, for example:
+
+| Crypto settings | Fee each way | Win rate needed |
+|---|---|---|
+| +2% target, −0.5% stop | 0.40% (maker) | ≈ 52% |
+| +2% target, −0.5% stop | 0.80% (taker) | ≈ 84% |
+| +2% target, −1% stop | 0.40% (maker) | ≈ 60% |
+| +3% target, −1% stop | 0.40% (maker) | ≈ 45% |
+
+A wider target is reached less often, so these aren't promises; they're the lines paper trading has to beat. The bot itself doesn't yet place maker-only orders, so its real fees today sit between the two rows.
 
 The €1.25 IBKR minimum matters at this size: for a €1,000 order it's 0.125% each way, while for a €5,000 order it's only 0.05%. A larger account makes the ETF bot's costs much lighter.
 
-With a **2%** take profit, the break-even win rate drops to about 31% for ETFs and 41% for Kraken taker fees. But a 2% target is reached less often. Only paper trading tells you which works better: compare the win rate in `trade_journal.csv` with the break-even line above.
+With a **2%** take profit, the ETF bot's break-even win rate drops to about 31%. But a 2% target is reached less often. Only paper trading tells you which works better: compare the win rate in `trade_journal.csv` with the break-even line above.
 
 To test a different target, change `ETF_TAKE_PROFIT_PCT` or `CRYPTO_TAKE_PROFIT_PCT` in `.env`, restart that bot, and leave everything else unchanged.
+
+---
+
+## How much money you need
+
+**Paper trading costs nothing** on either broker: no deposit and, for crypto, no keys. Start there.
+
+**Interactive Brokers (ETF bot):** IBKR has no account minimum, but the bot's rules decide what's sensible:
+
+- **One share must fit in 10% of the account** (Rule 2). The bot skips any ETF where one share costs more than that, so a small account trades only the cheaper ETFs.
+- **The €1.25 minimum fee per order** dominates small trades. With the default +1% / −0.5%, the win rate needed to break even depends on the account size:
+
+| Account | Trade size (10%) | Win rate needed |
+|---|---|---|
+| €2,500 | €250 | above 100%: can't win |
+| €5,000 | €500 | ≈ 71% |
+| €10,000 | €1,000 | ≈ 52% |
+| €25,000 | €2,500 | ≈ 41% |
+
+So about **€10,000** is where the ETF bot's costs stop dominating; below about €5,000 fees eat the strategy. These figures assume about €2.80 of fees per round trip, as in [Costs](#costs).
+
+**Kraken (crypto bot):** Kraken's smallest order is a few euros (it depends on the coin, for example 0.0001 BTC), so the bot can technically trade from around €100. But Kraken's fees are a percentage, so a bigger account doesn't fix them; only a lower fee tier or different settings do (see the table above). With the current defaults, **don't fund Kraken for this bot yet**.
 
 ---
 
@@ -559,7 +660,8 @@ python3 scanner.py --market stocks
 
 ## Known limitations
 
-- **Crypto positions live in memory.** If the crypto bot restarts in live mode, it forgets its open positions and won't sell them. Check Kraken after any restart. (The ETF bot doesn't have this problem: its exits are held at IBKR and its state is saved.)
+- **Crypto exits live in the bot, not at Kraken.** The crypto bot saves its open positions in `crypto_state.json` and picks them up after a restart, but while it's off, nothing watches their take profit and stop. Keep downtime short (Docker restarts it by itself). The ETF bot's exits are held at IBKR, so they work even while it's off.
+- **A crash right after a fill** could leave a coin on Kraken that the bot didn't save. The daily broker check spots it (as "Kraken shows more than the bot holds").
 - **Yahoo Finance prices are unofficial and about 15 minutes delayed.** That's fine for a strategy built on daily bars, but it's not a guaranteed feed. Switch to `ETF_DATA_SOURCE=ibkr` if it becomes unreliable.
 - **Xetra holidays aren't modelled.** On those days the ETF bot may place entries that simply don't fill and expire at the close.
 - **The journal only records fills it sees.** Trades that complete on a day the ETF bot wasn't running are missing from `trade_journal.csv`. Your IBKR statements always have everything.
@@ -572,10 +674,10 @@ python3 scanner.py --market stocks
 ## Best practices
 
 1. **Daily loss circuit breaker** — per-trade stops don't protect you from ten losses in a row.
-2. **Fees and slippage in backtests** — ignoring them is the most common way backtests mislead. The demo run on random data *loses* 0.55%, which is realistic. For IBKR, run the backtest with `--fee 0.0014` to match the €1.40 per €1,000 order.
+2. **Fees and slippage in backtests** — ignoring them is the most common way backtests mislead. The backtest assumes Kraken's 0.80% taker fee by default; the demo run on random data *loses* 2.31% with it. Use `--fee 0.004` for maker fees, or `--fee 0.0014` for IBKR's €1.40 per €1,000 order.
 3. **Know your edge after fees** — see [What fees do to the 1% target](#what-fees-do-to-the-1-target).
 4. **Exits at the broker** — the ETF bot's take profits and stops live at IBKR, so a crash can't leave a position unprotected.
-5. **Kill switch** — `python3 etf_bot.py --kill` cancels the ETF bot's orders and sells its positions (yours are left alone).
+5. **Kill switch** — `python3 etf_bot.py --kill` cancels the ETF bot's orders and sells its positions (yours are left alone). `python3 crypto_bot.py --kill` cancels open Kraken orders and sells the positions the crypto bot saved. Stop the running bot first.
 6. **Trade journal** — every trade goes to `trade_journal.csv`, for taxes and honest review.
 7. **Fail-safe defaults** — if the fear gauge can't be read, the ETF bot assumes danger and stops entering.
 8. **Limit orders** — cheaper fees and less slippage on entries.
@@ -583,7 +685,8 @@ python3 scanner.py --market stocks
 10. **Avoid overfitting** — tuning settings until the backtest looks perfect fits noise, not markets. Test on data the strategy hasn't seen.
 11. **Withdraw permission off** — trading keys should never be able to move money out.
 12. **Separate the bot's money** — the bot leaves your own ETF holdings alone, but the simplest setup is an IBKR account (or sub-account) used only by the bot.
-13. **Alerting** — send errors somewhere you'll see them. A silently crashed bot is the worst case.
+13. **Alerting** — set `NOTIFY_URL` so the broker check and freeze restarts reach your phone. A silently stuck bot is the worst case.
+14. **Check the broker, not just the bot** — run `reconcile.py` daily (Docker does it for you).
 
 ---
 
@@ -637,6 +740,17 @@ The Alpaca version is tested against a simulated Alpaca account in `test_bots.py
 ---
 
 ## Changelog
+
+**v4.2**
+- **Docker setup** for running 24/7 on Linux, a Mac or a Synology NAS: one image, a container per bot, IB Gateway in its own container, `restart: unless-stopped`, health checks, and all files in `./data`. Guides: [DOCKER.md](DOCKER.md) and [SYNOLOGY.md](SYNOLOGY.md).
+- **Daily broker check** (`reconcile.py`): compares the bots' saved state with Kraken and IBKR and reports missing stops, positions the bot thinks it has but doesn't, and sell orders that could open a short position. Read-only. Optional phone alerts through ntfy.
+- **The crypto bot saves its state** (open positions, cooldowns, the day's counters, paper cash) in `crypto_state.json`. Before, a restart made it forget its open positions.
+- **Safe shutdown** for all bots: a stop signal (`docker stop`, systemd, Ctrl+C) lets the current step finish, then the bot saves and exits.
+- **Heartbeat and freeze watchdog:** each bot writes a heartbeat every loop; with `WATCHDOG_SEC` set (Docker sets 20 minutes), a bot whose loop is stuck exits so it gets restarted.
+- **Kraken fees corrected** to the schedule in force since 9 July 2026 (0.40% maker / 0.80% taker at the lowest tier, up from 0.16% / 0.26%). Paper fills, the backtest default and the README tables use the new fee; `CRYPTO_FEE_PCT` sets it. The crypto bot warns at startup when fees eat the take profit, which they do with the default +1%.
+- `crypto_bot.py --kill` now also sells the positions the bot saved, not only cancels orders.
+- Log files rotate at 5 MB (3 old files kept), so they can't fill a disk.
+- New section: [How much money you need](#how-much-money-you-need). 101 tests.
 
 **v4.1**
 - README reorganised for an open project: the EU setup (Kraken + Interactive Brokers) comes first, and an Alpaca version for users outside the EU is described at the end.

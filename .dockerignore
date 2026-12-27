@@ -1,0 +1,23 @@
+# Secrets and runtime data never go into the image.
+.env
+.env.*
+data/
+*.log
+*.log.*
+*.out
+trade_journal.csv
+*_state.json
+*_state.json.tmp
+heartbeat_*
+reconcile_report.txt
+
+# Not needed to run the bots
+.git
+.github
+venv/
+.venv/
+__pycache__/
+**/__pycache__
+node_modules/
+dashboard.jsx
+*.md

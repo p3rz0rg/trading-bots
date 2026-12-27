@@ -376,6 +376,27 @@ def _install_stubs():
 Bracket = namedtuple("Bracket", "parent takeProfit stopLoss")
 
 
+class OnePass:
+    """A Stopper stand-in: lets a bot's loop run exactly one pass, then stops it
+    at its first wait — the same path a real `docker stop` takes."""
+    def __init__(self):
+        import ops
+        self._s = ops.Stopper()
+        self.waits = []
+    @property
+    def stopping(self):
+        return self._s.stopping
+    @property
+    def reason(self):
+        return self._s.reason
+    def stop(self, reason="test"):
+        self._s.stop(reason)
+    def wait(self, seconds, sleeper=None, beat=None):
+        self.waits.append(seconds)
+        self._s.stop("one pass done")
+        return True
+
+
 class FakeIB:
     def __init__(self):
         self.placed, self.cancelled, self._fills, self._positions = [], [], [], []
@@ -511,10 +532,8 @@ class TestEtfBotFullLoop(unittest.TestCase):
         ib.disconnect = lambda: None
         ib.accountSummary = lambda: [NS(tag="NetLiquidation", value=str(equity), currency="EUR")]
         ib._positions = positions or []
-        def sleep(sec=0):
-            if sec >= bot.LOOP_SEC:
-                raise KeyboardInterrupt   # stop after one pass
-        ib.sleep = sleep
+        ib.sleep = lambda sec=0: None
+        self.stopper = OnePass()          # stop after one pass
         if managed:
             st = L.load_state("etf_state.json"); st["managed"] = list(managed)
             L.save_state("etf_state.json", st)
@@ -535,7 +554,7 @@ class TestEtfBotFullLoop(unittest.TestCase):
         bot.get_bars, bot.get_vix = fake_bars, lambda closes: (vix, "VIX")
         L.is_xetra_open = lambda now: True
         try:
-            bot.run()
+            bot.run(stopper=self.stopper)
         finally:
             bot.connect, bot.make_contracts, bot.get_bars, bot.get_vix, L.is_xetra_open = saved
         return ib, L.load_state("etf_state.json")
@@ -688,15 +707,13 @@ class TestAlpacaBot(unittest.TestCase):
             df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
             df["rsi"] = 50.0
             return df
-        def fake_sleep(sec=0):
-            if sec >= bot.LOOP_SEC:
-                raise KeyboardInterrupt
+        fake_sleep = lambda sec=0: None   # noqa: E731
         saved = (bot.connect, bot.get_bars, bot.get_vix, bot.time)
         bot.connect, bot.get_bars = (lambda: client), fake_bars
         bot.get_vix = lambda closes: (vix, "VIX")
         bot.time = NS(sleep=fake_sleep, time=time.time)
         try:
-            bot.run()
+            bot.run(stopper=OnePass())
         finally:
             bot.connect, bot.get_bars, bot.get_vix, bot.time = saved
         return L.load_state(bot.STATE_FILE)
@@ -810,12 +827,224 @@ class TestCryptoPaperOrders(unittest.TestCase):
         q, p = cb.place_order("XXBTZEUR", "buy", 0.01, 100000.04)
         self.assertEqual(p, 100000.0)               # price rounded to the pair's decimals
         cb.place_order("XXBTZEUR", "sell", q, 101000.0)
-        self.assertAlmostEqual(cb.paper_cash - 10_000, 4.77, places=1)  # +1% minus ~0.52% fees
+        # +1% move minus 0.80% fees each way (Kraken tier 1 taker): a "win" that loses money
+        self.assertAlmostEqual(cb.paper_cash - 10_000, 10 - 8 - 8.08, places=1)
 
     def test_below_minimum_is_skipped(self):
         cb = self.cb
         cb.PAIR_INFO["XXBTZEUR"] = {"price_dec": 1, "lot_dec": 8, "ordermin": 0.00005}
         self.assertEqual(cb.place_order("XXBTZEUR", "buy", 0.00001, 100000.0), (0.0, 0.0))
+
+
+
+# ── Runtime: safe shutdown, heartbeat, state, broker check ──
+class TestFeesVsTarget(unittest.TestCase):
+    def test_kraken_tier1_taker_makes_1pct_target_a_loser(self):
+        self.assertIsNone(rules.breakeven_win_rate(0.01, 0.005, 0.008))
+        self.assertIn("every 'winning' trade loses money", rules.fee_warning(0.01, 0.005, 0.008))
+
+    def test_breakeven_matches_readme_table(self):
+        self.assertAlmostEqual(rules.breakeven_win_rate(0.01, 0.005, 0.004), 0.8667, places=3)
+        self.assertAlmostEqual(rules.breakeven_win_rate(0.02, 0.005, 0.004), 0.52, places=3)
+        self.assertAlmostEqual(rules.breakeven_win_rate(0.02, 0.005, 0.008), 0.84, places=3)
+
+    def test_no_warning_when_costs_are_small(self):
+        self.assertIsNone(rules.fee_warning(0.01, 0.005, 0.0005))
+
+
+class TestOps(unittest.TestCase):
+    def setUp(self):
+        import ops
+        self.ops = ops
+        self.old_cwd = os.getcwd()
+        self.tmp = tempfile.TemporaryDirectory()
+        os.chdir(self.tmp.name)
+
+    def tearDown(self):
+        os.chdir(self.old_cwd)
+        self.tmp.cleanup()
+
+    def test_heartbeat_and_healthcheck(self):
+        import healthcheck
+        self.assertIsNone(self.ops.heartbeat_age("crypto"))
+        self.assertEqual(healthcheck.main(["crypto"]), 1)            # no heartbeat yet
+        self.ops.beat("crypto", now=time.time() - 30)
+        self.assertAlmostEqual(self.ops.heartbeat_age("crypto"), 30, delta=2)
+        self.assertEqual(healthcheck.main(["crypto", "--max-age", "60"]), 0)
+        self.assertEqual(healthcheck.main(["crypto", "--max-age", "10"]), 1)
+
+    def test_stopper_wakes_early_and_beats(self):
+        st = self.ops.Stopper()
+        calls = []
+        def sleeper(sec):
+            calls.append(sec)
+            if len(calls) == 3:
+                st.stop("test")
+        t0 = time.monotonic()
+        self.assertTrue(st.wait(600, sleeper=sleeper, beat=lambda: calls.append("beat")))
+        self.assertLess(time.monotonic() - t0, 2)
+        self.assertEqual(calls[:2], [1.0, "beat"])            # beats after the first second
+        self.assertTrue(all(c == "beat" or c <= 1.0 for c in calls))
+
+    def test_stopper_signal_sets_flag(self):
+        import signal
+        st = self.ops.Stopper()
+        st._handle(signal.SIGTERM, None)
+        self.assertTrue(st.stopping)
+        self.assertEqual(st.reason, "SIGTERM")
+
+    def test_watchdog_exits_when_frozen(self):
+        exits = []
+        self.ops.beat("frozen", now=time.time() - 100)
+        t = self.ops.start_watchdog("frozen", max_age=50, exit_fn=exits.append, check_every=0.01)
+        t.join(2)
+        self.assertEqual(exits, [3])
+        self.assertIsNone(self.ops.start_watchdog("x", 0))   # 0 = off
+
+    def test_json_roundtrip_and_corrupt_file(self):
+        self.ops.save_json("s.json", {"a": 1, "junk": 2})
+        self.assertEqual(self.ops.load_json("s.json", {"a": 0, "b": []}), {"a": 1, "b": []})
+        with open("s.json", "w") as f:
+            f.write("{half")
+        self.assertEqual(self.ops.load_json("s.json", {"a": 0}), {"a": 0})
+
+    def test_notify_is_optional_and_never_raises(self):
+        self.assertFalse(self.ops.notify("x", url=""))
+        sent = []
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        def opener(req, timeout):
+            sent.append(req.data)
+            return Resp()
+        self.assertTrue(self.ops.notify("hello", url="https://ntfy.sh/t", opener=opener))
+        self.assertEqual(sent, [b"hello"])
+        def broken(req, timeout):
+            raise OSError("offline")
+        self.assertFalse(self.ops.notify("hello", url="https://ntfy.sh/t", opener=broken))
+
+
+class TestCryptoRestart(unittest.TestCase):
+    """The crypto bot must pick up its positions after a restart and stop safely."""
+    setUpClass = classmethod(TestCryptoPaperOrders.setUpClass.__func__)
+    tearDownClass = classmethod(TestCryptoPaperOrders.tearDownClass.__func__)
+
+    def setUp(self):
+        for f in ("crypto_state.json", "trade_journal.csv", "heartbeat_crypto"):
+            if os.path.exists(f):
+                os.remove(f)
+
+    def _run_once(self, price, scan=None, stopper=None):
+        cb = self.cb
+        saved = (cb.get_price, cb.load_pair_info, cb.top_pairs_with_liquidity, cb.time)
+        cb.get_price = lambda pair: price
+        cb.load_pair_info = lambda: cb.PAIR_INFO.setdefault(
+            "XXBTZEUR", {"price_dec": 1, "lot_dec": 8, "ordermin": 0.00005, "base": "XXBT"}) and []
+        cb.top_pairs_with_liquidity = scan or (lambda: [])
+        cb.time = NS(sleep=lambda s: None, time=time.time)
+        try:
+            cb.run(stopper=stopper or OnePass())
+        finally:
+            cb.get_price, cb.load_pair_info, cb.top_pairs_with_liquidity, cb.time = saved
+        import ops
+        return ops.load_json(cb.STATE_FILE, cb.DEFAULT_STATE)
+
+    def test_restored_position_is_still_managed(self):
+        import ops
+        ops.save_json("crypto_state.json", {
+            "positions": {"XXBTZEUR": {"qty": 0.01, "entry": 100000.0, "base": "XXBT"}},
+            "paper_cash": 9000.0, "day": None, "trades_today": 0, "last_trade": {}})
+        st = self._run_once(price=101500.0)                 # +1.5%: take profit
+        self.assertEqual(st["positions"], {})
+        self.assertGreater(st["paper_cash"], 9000.0)        # paper cash survived the restart
+        with open("trade_journal.csv") as f:
+            self.assertIn("TP +1%", f.read())
+        self.assertIsNotNone(ops.heartbeat_age("crypto"))
+
+    def test_untouched_position_and_counters_are_saved(self):
+        import ops
+        ops.save_json("crypto_state.json", {
+            "positions": {"XXBTZEUR": {"qty": 0.01, "entry": 100000.0, "base": "XXBT"}},
+            "trades_today": 2, "day": utcnow_iso_date(), "paper_cash": 9000.0})
+        st = self._run_once(price=100100.0)                 # +0.1%: hold
+        self.assertIn("XXBTZEUR", st["positions"])
+        self.assertEqual(st["trades_today"], 2)             # the daily cap survives a restart
+
+    def test_no_new_entry_once_stopping(self):
+        called = []
+        st0 = OnePass(); st0.stop("SIGTERM")
+        self._run_once(price=100.0, scan=lambda: called.append(1) or [], stopper=st0)
+        self.assertEqual(called, [])                        # loop never starts a scan
+
+
+def utcnow_iso_date():
+    from datetime import datetime as _dt, timezone as _tz
+    return _dt.now(_tz.utc).date().isoformat()
+
+
+class TestReconcile(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _install_stubs()
+        import importlib
+        cls.R = importlib.import_module("reconcile")
+
+    def test_kraken_asset_names(self):
+        R = self.R
+        self.assertEqual(R.asset_balance({"XXBT": "0.5", "XBT.F": "0.1"}, "XXBT"), 0.6)
+        self.assertEqual(R.asset_balance({"SOL": "3"}, "SOL"), 3.0)
+        self.assertIsNone(R.asset_balance({"SOL": "3"}, "XETH"))
+
+    def test_crypto_phantom_position_is_an_error(self):
+        f = self.R.check_crypto({"XXBTZEUR": {"qty": 0.01, "base": "XXBT"}}, {"XXBT": "0.004"})
+        self.assertEqual([x["level"] for x in f], ["ERROR"])
+
+    def test_crypto_match_and_extra_coins(self):
+        R = self.R
+        self.assertEqual(R.check_crypto({"XXBTZEUR": {"qty": 0.01, "base": "XXBT"}},
+                                        {"XXBT": "0.00999"})[0]["level"], "OK")   # within 0.5%
+        self.assertEqual(R.check_crypto({"XXBTZEUR": {"qty": 0.01, "base": "XXBT"}},
+                                        {"XXBT": "0.5"})[0]["level"], "INFO")      # the rest is yours
+        self.assertEqual(R.check_crypto({"SOLEUR": {"qty": 1, "base": "SOL"}}, {})[0]["level"], "ERROR")
+
+    def test_ibkr_protected_position_is_ok(self):
+        f = self.R.check_ibkr(["QDVE"], {"QDVE": 20},
+                              {"QDVE": [("SELL", "LMT", 20), ("SELL", "STP", 20)]})
+        self.assertEqual([x["level"] for x in f], ["OK"])
+
+    def test_ibkr_missing_stop_and_oversold(self):
+        R = self.R
+        levels = [x["level"] for x in R.check_ibkr(["QDVE"], {"QDVE": 20}, {"QDVE": [("SELL", "LMT", 20)]})]
+        self.assertEqual(levels, ["ERROR"])                              # no stop
+        levels = [x["level"] for x in R.check_ibkr(
+            ["QDVE"], {"QDVE": 10}, {"QDVE": [("SELL", "LMT", 20), ("SELL", "STP", 20)]})]
+        self.assertEqual(levels, ["ERROR"])                              # would go short
+
+    def test_ibkr_orphan_sell_and_your_own_holding(self):
+        R = self.R
+        f = R.check_ibkr(["ZPRR"], {"SXR8": 5}, {"ZPRR": [("SELL", "STP", 3)]})
+        by = {x["symbol"]: x["level"] for x in f}
+        self.assertEqual(by, {"ZPRR": "ERROR", "SXR8": "INFO"})
+
+    def test_report_and_next_run(self):
+        from datetime import datetime as _dt, timezone as _tz
+        R = self.R
+        txt = R.format_report([R.finding("OK", "etf", "-", "fine"),
+                               R.finding("ERROR", "crypto", "X", "bad")], _dt(2026, 12, 27, tzinfo=_tz.utc))
+        self.assertIn("1 problem(s)", txt)
+        self.assertLess(txt.index("bad"), txt.index("fine"))             # problems first
+        now = _dt(2026, 12, 27, 22, 0, tzinfo=_tz.utc)
+        self.assertEqual(R.next_run(now, "21:00"), _dt(2026, 12, 28, 21, 0, tzinfo=_tz.utc))
+        self.assertEqual(R.next_run(now, "nonsense").hour, 21)
+
+    def test_paper_crypto_needs_no_keys(self):
+        old = os.getcwd(); tmp = tempfile.TemporaryDirectory(); os.chdir(tmp.name)
+        try:
+            os.environ["PAPER"] = "true"
+            f = self.R.run_crypto_check()
+            self.assertEqual(f[0]["level"], "INFO")
+        finally:
+            os.chdir(old); tmp.cleanup()
 
 
 if __name__ == "__main__":
