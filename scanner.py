@@ -8,7 +8,8 @@ Usage as a library:
     from scanner import scan_crypto, scan_stocks
 
 Standalone:
-    python3 scanner.py --market crypto   # top Kraken pairs in QUOTE_CURRENCY (EUR by default)
+    python3 scanner.py --market crypto   # top pairs on CRYPTO_EXCHANGE (Kraken by default) in QUOTE_CURRENCY
+    python3 scanner.py --market crypto --exchange bitvavo
     python3 scanner.py --market stocks   # EU (UCITS) ETFs on Xetra, free Yahoo data, no keys
 """
 import os
@@ -102,37 +103,30 @@ def rank_candidates(cands: list[Candidate], top_n: int = TOP_N,
     return sorted(kept, key=lambda c: (c.entry_ready, c.score), reverse=True)[:top_n]
 
 
-# ── Crypto scanner (Kraken) ─────────────────────────────────
-def scan_crypto(max_pairs: int = CRYPTO_MAX_PAIRS) -> list[Candidate]:
-    import krakenex
-    api = krakenex.API()  # public endpoints — no keys needed
+# ── Crypto scanner (Kraken or Bitvavo) ──────────────────────
+def scan_crypto(max_pairs: int = CRYPTO_MAX_PAIRS, exchange: str | None = None) -> list[Candidate]:
+    import exchanges
+    ex = exchanges.get(exchange)      # public endpoints only — no keys needed
 
     # 1. Discover pairs in the chosen quote currency
     quote = quote_currency()
-    pairs_resp = api.query_public("AssetPairs")
-    pairs = [k for k, v in pairs_resp["result"].items()
-             if is_quote_pair(v, quote) and ".d" not in k]
+    pairs = ex.markets(quote)
 
-    # 2. Rank by 24h volume via Ticker (single batched call)
-    tick = api.query_public("Ticker", {"pair": ",".join(pairs[:200])})
-    vols = {k: float(v["v"][1]) * float(v["c"][0]) for k, v in tick["result"].items()}
-    top = sorted(vols, key=vols.get, reverse=True)[:max_pairs]
-    log.info(f"Scanning top {len(top)} Kraken {quote} pairs by volume…")
+    # 2. Rank by 24h volume (one batched call)
+    ticks = sorted(ex.tickers(pairs), key=lambda r: r["vol"], reverse=True)[:max_pairs]
+    log.info(f"Scanning top {len(ticks)} {ex.name} {quote} pairs by volume…")
 
-    # 3. Score each (throttled — Kraken public limit ~1 call/sec)
+    # 3. Score each (throttled to the exchange's public rate limit)
     out = []
-    for pair in top:
+    for t in ticks:
+        pair = t["pair"]
         try:
-            ohlc = api.query_public("OHLC", {"pair": pair, "interval": 240})
-            raw  = list(ohlc["result"].values())[0]
-            df = pd.DataFrame(raw, columns=["time","open","high","low","close","vwap","volume","count"])
-            df[["close","volume"]] = df[["close","volume"]].astype(float)
-            df = _indicators(df)
+            df = _indicators(ex.candles(pair, 240))
             score, ready, cond = score_candidate(df)
             out.append(Candidate(pair, float(df.iloc[-1]["close"]), score, ready, cond))
         except Exception as e:
             log.warning(f"{pair}: skipped ({e})")
-        time.sleep(KRAKEN_CALL_DELAY)
+        time.sleep(ex.call_delay)
     return rank_candidates(out)
 
 
@@ -162,12 +156,14 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(message)s")
     ap = argparse.ArgumentParser()
     ap.add_argument("--market", choices=["crypto", "stocks"], required=True)
+    ap.add_argument("--exchange", choices=["kraken", "bitvavo"],
+                    help="crypto only; default: CRYPTO_EXCHANGE in .env, else kraken")
     args = ap.parse_args()
 
     from dotenv import load_dotenv
     load_dotenv()
 
-    results = scan_crypto() if args.market == "crypto" else scan_stocks()
+    results = scan_crypto(exchange=args.exchange) if args.market == "crypto" else scan_stocks()
     print("\n" + "=" * 60)
     print(f" SCANNER RESULTS — top candidates ({args.market})")
     print("=" * 60)

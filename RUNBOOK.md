@@ -20,7 +20,7 @@ cd ~/trading-bots
 source venv/bin/activate
 python3 test_bots.py
 ```
-Tests must end with `Ran 101 tests ... OK`. Then start each bot in its own terminal:
+Tests must end with `Ran 119 tests ... OK`. Then start each bot in its own terminal:
 ```bash
 python3 crypto_bot.py
 ```
@@ -46,14 +46,14 @@ Open `trade_journal.csv`. Compare the win rate, and the number of stops versus t
 - Stop a bot: Ctrl+C, or `sudo systemctl stop cryptobot` (Linux), or `launchctl unload ~/Library/LaunchAgents/com.cryptobot.plist` (Mac).
 - ETF bot: `python3 etf_bot.py --kill` cancels the bot's orders at IBKR and sells the bot's positions at market. ETFs you hold yourself are not touched.
 - Stopping the ETF bot does **not** cancel its take profits and stops at IBKR. To remove them, use `--kill`, or cancel them in IB Gateway, TWS or the IBKR app.
-- Crypto in live mode: stop the bot, then `python3 crypto_bot.py --kill` cancels open orders and sells the positions the bot saved. Check your balances on Kraken afterwards.
+- Crypto in live mode: stop the bot, then `python3 crypto_bot.py --kill` cancels open orders and sells the positions the bot saved. Check your balances on Kraken or Bitvavo afterwards.
 - Docker: stop the bot first, then run the kill switch in a one-off container, e.g. `docker compose stop crypto-bot && docker compose run --rm crypto-bot python /app/crypto_bot.py --kill` (see DOCKER.md).
 - Never start a second copy of a bot to "fix" something: two copies trade twice.
 
 ## Going live (only after 90 days of paper trading)
 `PAPER` switches both bots. To take only one bot live, leave `PAPER=true` and set `ETF_PAPER=false` or `CRYPTO_PAPER=false` instead.
 1. **ETF bot:** log into IB Gateway with your **live** username, and set `IB_PORT=4001` and `ETF_PAPER=false` in `.env`. Docker: set `TWS_USERID`/`TWS_PASSWORD` to the live login, `TRADING_MODE=live`, `IB_DOCKER_PORT=4003` and `ETF_PAPER=false`, then `docker compose up -d`, and approve the login in IBKR Mobile.
-2. **Crypto bot:** only once the fee check passes (README, "What fees do to the 1% target"): add your Kraken keys and set `CRYPTO_PAPER=false`.
+2. **Crypto bot:** only once the fee check passes (README, "What fees do to the 1% target"): add the keys for your exchange (Kraken, or Bitvavo with `CRYPTO_EXCHANGE=bitvavo`) and set `CRYPTO_PAPER=false`. Never switch exchange while the bot has open positions.
 3. Start with a small amount.
 4. Restart the bots and confirm the logs say `LIVE`, and the ETF bot shows your live account number (starting with `U`).
 
